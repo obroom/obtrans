@@ -7,6 +7,8 @@
 
 小而轻：Windows 版是一个约 0.5 MB 的原生 exe，用 Rust 和纯 Win32 写成，在托盘待命时只占约 2 MB 内存。
 
+<img src="screenshots/main.png" width="360" alt="翻译窗口"> <img src="screenshots/settings.png" width="457" alt="设置">
+
 ## 功能
 
 - **快捷键弹窗**：`Ctrl+Alt+T`（Mac：`⌃⌥T`）弹出窗口，再按一下收起。`Enter` 翻译，`Shift+Enter` 换行，

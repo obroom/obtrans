@@ -9,6 +9,8 @@ translate it, and have either side read aloud.
 Small and light: on Windows it is one native exe of about 0.5 MB, written in Rust on plain Win32, using about
 2 MB of private memory while it waits in the tray.
 
+<img src="screenshots/main.png" width="360" alt="The translation window"> <img src="screenshots/settings.png" width="457" alt="Settings">
+
 ## What it does
 
 - **Hotkey popup** — `Ctrl+Alt+T` (macOS `⌃⌥T`) opens the window, pressing it again closes it. `Enter`
