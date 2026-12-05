@@ -234,6 +234,41 @@ pub fn join(mut parts: Vec<Translation>) -> Translation {
     Translation { text: parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n"), dict: String::new() }
 }
 
+// ───────────── 音标 ─────────────
+
+/// 是不是一个英文单词 (字母开头, 只有字母、连字符、撇号, 不超过 40 个字): 只有这时才查音标
+fn is_english_word(text: &str) -> bool {
+    let t = text.trim();
+    t.len() <= 40 && t.starts_with(|c: char| c.is_ascii_alphabetic()) && t.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'')
+}
+
+/// 原文是一个英文单词时, 另要一次英美音标: 有道词典的接口 (跟 Google 那个一样是非官方的, 不用 Key)。
+/// 跟翻译用哪个引擎无关, 和翻译请求同时发。不是单词就是 None
+pub fn phonetic_request(text: &str) -> Option<HttpReq> {
+    is_english_word(text).then(|| HttpReq {
+        url: "https://dict.youdao.com/jsonapi".to_string(),
+        headers: vec![h("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")],
+        body: format!("q={}", urlencode(text.trim())),
+    })
+}
+
+/// 有道的响应 → 「英 /həˈləʊ/  美 /həˈloʊ/」; 英美一样就只写一个。查不到 (生词、接口变了、出错) 就是 None, 不打扰翻译
+pub fn parse_phonetic(status: u16, body: &str) -> Option<String> {
+    if status != 200 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).ok()?;
+    // word 有时是数组, 有时直接是对象
+    let w = &v["ec"]["word"];
+    let w = if w.is_array() { &w[0] } else { w };
+    let get = |k: &str| w[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+    match (get("ukphone"), get("usphone")) {
+        (Some(uk), Some(us)) if uk != us => Some(format!("英 /{uk}/   美 /{us}/")),
+        (Some(p), _) | (None, Some(p)) => Some(format!("/{p}/")),
+        (None, None) => None,
+    }
+}
+
 // ───────────── 文本处理 ─────────────
 
 /// 按行把长文切成每块不超过 limit 个字的几块; 各块用 '\n' 接起来就是原文。
@@ -393,6 +428,23 @@ mod tests {
         assert!(parse(Kind::Anthropic, 200, r#"{"content":[],"stop_reason":"refusal"}"#).is_err());
         assert!(parse(Kind::Anthropic, 200, r#"{"content":[{"type":"text","text":"半"}],"stop_reason":"max_tokens"}"#).unwrap().text.ends_with("被截断了]"));
         assert_eq!(parse(Kind::Anthropic, 400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"nope"}}"#).unwrap_err(), "HTTP 400: nope");
+    }
+
+    #[test]
+    fn phonetics_for_single_english_words() {
+        assert!(phonetic_request("hello").is_some_and(|r| r.body == "q=hello"));
+        assert!(phonetic_request(" don't ").is_some());
+        assert!(phonetic_request("well-known").is_some());
+        for not_word in ["hello world", "苹果", "", "3d", "a.b"] {
+            assert!(phonetic_request(not_word).is_none(), "{not_word}");
+        }
+        // 2026-12 实录的有道响应 (节选)
+        let hello = r#"{"ec":{"word":[{"usphone":"həˈloʊ","ukphone":"həˈləʊ","trs":[]}]}}"#;
+        assert_eq!(parse_phonetic(200, hello).as_deref(), Some("英 /həˈləʊ/   美 /həˈloʊ/"));
+        let same = r#"{"ec":{"word":{"usphone":"trænzˈleɪt","ukphone":"trænzˈleɪt"}}}"#;
+        assert_eq!(parse_phonetic(200, same).as_deref(), Some("/trænzˈleɪt/"));
+        assert_eq!(parse_phonetic(200, r#"{"web_trans":{}}"#), None); // 生词
+        assert_eq!(parse_phonetic(500, hello), None);
     }
 
     #[test]

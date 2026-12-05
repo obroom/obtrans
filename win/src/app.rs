@@ -38,6 +38,10 @@ const HK_POPUP: i32 = 1;
 const HK_OCR: i32 = 2;
 const TIMER_OCR: usize = 1;
 const TIMER_COPIED: usize = 2;
+/// 取选中文字的保底时限
+const TIMER_GRAB: usize = 3;
+/// 选中的文字取到了: wParam = 第几次取, lParam = `Box<Option<String>>`
+const WM_APP_SELECTION: u32 = WM_APP + 6;
 
 const IDC_IN: i32 = 100;
 const IDC_OUT: i32 = 101;
@@ -74,6 +78,12 @@ struct State {
     hotkey_ok: [bool; 2],
     /// 点截图按钮时窗口是开着的: 取消框选后要把它亮回来
     reshow: bool,
+    /// 第几次取选中文字, 和是不是正在取 (超时 / 又按了一次之后, 晚回来的结果对不上号就扔掉)
+    grab_seq: usize,
+    grabbing: bool,
+    /// 最近一次别的程序往剪贴板写东西: (什么时候, 哪个进程, 剪贴板序号)。给「选中即复制」的程序用
+    /// (Claude Code 这类自己接管鼠标的终端界面、开了 copyOnSelect 的终端): 它们的选区读不到, 但选中时已经复制了
+    last_copy: Option<(std::time::Instant, u32, u32)>,
     /// 原文框占两个框总高的多少 (见 [`config::Config::split`])
     split: f32,
     /// 两个框中间能拖的那一条 (客户区的 y 范围: 原文框底 ~ 译文框顶) 和两个框的总高, layout 时算好
@@ -311,7 +321,18 @@ fn translate() {
     let engine = cfg.engine_of(&cfg.engine);
     let target = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let ptr = Box::into_raw(Box::new(run(&engine, &text, from)));
+        // 英文单词顺便查英美音标, 跟翻译同时发 (不多等); 查到就排在词典释义前面
+        let phonetic = (from == Lang::En).then(|| {
+            let t = text.clone();
+            std::thread::spawn(move || obtrans_core::phonetic_request(&t).and_then(|r| crate::http::post(&r).ok()).and_then(|(s, b)| obtrans_core::parse_phonetic(s, &b)))
+        });
+        let result = run(&engine, &text, from).map(|mut t| {
+            if let Some(p) = phonetic.and_then(|h| h.join().ok()).flatten() {
+                t.dict = if t.dict.is_empty() { p } else { format!("{p}\n{}", t.dict) };
+            }
+            t
+        });
+        let ptr = Box::into_raw(Box::new(result));
         // 窗口没了 (正在退出): 自己收回来
         if unsafe { PostMessageW(Some(HWND(target as *mut _)), WM_APP_DONE, WPARAM(seq), LPARAM(ptr as isize)) }.is_err() {
             drop(unsafe { Box::from_raw(ptr) });
@@ -369,6 +390,83 @@ fn enforce_min_width(hwnd: HWND) {
 }
 
 // ───────────── 窗口的显示 / 隐藏 ─────────────
+
+/// 翻译快捷键: 窗口在最前面就收起; 否则先把前台程序里选中的文字取过来 (划词翻译), 再弹窗口。
+/// 取选区在后台线程 (问 UIA / 等用户松开按键 / 等剪贴板, 都会等), 取完投 WM_APP_SELECTION 回来
+fn on_popup_hotkey(hwnd: HWND) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        // 前台是我们自己的窗口 (翻译窗口 / 设置): 没有别的程序的选区可取
+        if pid == std::process::id() || fg.0.is_null() {
+            show_popup(true);
+            return;
+        }
+        let Some(seq) = with(|s| {
+            s.grab_seq += 1;
+            s.grabbing = true;
+            s.grab_seq
+        }) else {
+            return;
+        };
+        // 保底: 某个程序卡住了 UIA 查询, 也别让用户干等
+        SetTimer(Some(hwnd), TIMER_GRAB, 1500, None);
+        log::info!("hotkey: grab #{seq} from pid {pid}");
+        // 前台这个程序 10 秒内刚复制过、之后剪贴板没再变: 读不到选区时就用它 (每段复制只用一次, 这里就拿走)
+        let recent_copy = with(|s| s.last_copy.take())
+            .flatten()
+            .filter(|(at, owner, copied)| *owner == pid && at.elapsed() < std::time::Duration::from_secs(10) && *copied == windows::Win32::System::DataExchange::GetClipboardSequenceNumber())
+            .is_some();
+        let (target, fg) = (hwnd.0 as isize, fg.0 as isize);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let got = crate::selection::grab(HWND(fg as *mut _), recent_copy);
+            log::info!("hotkey: grab #{seq} done in {:?}", started.elapsed());
+            let ptr = Box::into_raw(Box::new(got));
+            if PostMessageW(Some(HWND(target as *mut _)), WM_APP_SELECTION, WPARAM(seq), LPARAM(ptr as isize)).is_err() {
+                drop(Box::from_raw(ptr));
+            }
+        });
+    }
+}
+
+/// 取选区有结果了 (seq = None: 等太久了)。有选中的文字就放进原文框直接翻, 没有就照常弹窗口
+fn on_selection(seq: Option<usize>, got: crate::selection::Grabbed) {
+    use crate::selection::Grabbed;
+    let Some(hwnd) = main_hwnd() else { return };
+    // 过期的结果 (超时之后才回来, 或者又按了一次快捷键): 不要了
+    if with(|s| s.grabbing && seq.is_none_or(|n| n == s.grab_seq)) != Some(true) {
+        log::info!("hotkey: grab #{seq:?} came back too late, dropped");
+        return;
+    }
+    if seq.is_none() {
+        log::warn!("hotkey: grab timed out, showing the window without the selection");
+    }
+    with(|s| s.grabbing = false);
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_GRAB);
+    }
+    match got {
+        Grabbed::Text(t) => {
+            set_text(item(IDC_IN), &t.replace("\r\n", "\n").replace('\n', "\r\n"));
+            log::info!("hotkey: selection {} chars put into the input", t.chars().count());
+            show_popup(false);
+            send(item(IDC_IN), EM_SETSEL, usize::MAX, 0); // 光标放到最后, 不全选
+            translate();
+        }
+        Grabbed::Nothing => show_popup(false),
+        // 取不到的原因说清楚 (不然用户只看到「选了没反应」); 写在译文框里, 不弹对话框打断
+        Grabbed::Elevated => {
+            with(|s| {
+                s.seq += 1; // 作废还在路上的翻译, 免得它盖掉这条提示
+                s.result.clear();
+            });
+            show_popup(false);
+            set_text(item(IDC_OUT), "提示：刚才那个窗口是以管理员身份运行的，Windows 不让 ObTrans 读它选中的文字。\r\n要在这类窗口里划词翻译，请把 ObTrans 也以管理员身份运行。");
+        }
+    }
+}
 
 /// 亮出翻译窗口并把光标放进输入框。toggle = 已经在最前面时改成收起 (快捷键再按一下)
 fn show_popup(toggle: bool) {
@@ -562,7 +660,7 @@ pub fn run_app(show: bool) {
         // 原文框右上角的 ✕: 有字才出现, 点了清空原文 (译文跟着清, 见 EN_CHANGE)
         obui::search_edit::attach(input);
 
-        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 2], reshow: false, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 2], reshow: false, grab_seq: 0, grabbing: false, last_copy: None, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
         tooltips(hwnd);
         dress(hwnd, dark, pal.card, pal.fg);
         if dark {
@@ -575,6 +673,8 @@ pub fn run_app(show: bool) {
         layout(hwnd);
         fill_engines();
         register_hotkeys();
+        // 剪贴板一变就来 WM_CLIPBOARDUPDATE (记下是谁、什么时候写的, 见 State::last_copy)
+        let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(hwnd);
         tray(true);
         if show {
             show_popup(false);
@@ -788,7 +888,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_HOTKEY => {
             match wp.0 as i32 {
-                HK_POPUP => show_popup(true),
+                HK_POPUP => on_popup_hotkey(hwnd),
                 HK_OCR => start_ocr(),
                 _ => {}
             }
@@ -801,6 +901,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             match wp.0 {
                 TIMER_OCR => begin_capture(hwnd),
                 TIMER_COPIED => set_text(item(IDC_COPY), G_COPY),
+                TIMER_GRAB => on_selection(None, crate::selection::Grabbed::Nothing),
                 _ => {}
             }
             LRESULT(0)
@@ -814,6 +915,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             on_ocr((lp.0 != 0).then(|| *unsafe { Box::from_raw(lp.0 as *mut Result<String, String>) }));
             LRESULT(0)
         }
+        WM_APP_SELECTION => {
+            let got = *unsafe { Box::from_raw(lp.0 as *mut crate::selection::Grabbed) };
+            on_selection(Some(wp.0), got);
+            LRESULT(0)
+        }
         WM_APP_SHOW => {
             show_popup(false);
             LRESULT(0)
@@ -821,6 +927,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_APP_CONFIG => {
             fill_engines();
             register_hotkeys();
+            LRESULT(0)
+        }
+        WM_CLIPBOARDUPDATE => {
+            use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
+            let mut owner = 0u32;
+            unsafe {
+                if let Ok(w) = GetClipboardOwner() {
+                    GetWindowThreadProcessId(w, Some(&mut owner));
+                }
+            }
+            // 我们自己写的 (取选区后把剪贴板放回去) 不算, 而且它说明前面那次复制已经用过了
+            let record = (owner != 0 && owner != std::process::id()).then(|| (std::time::Instant::now(), owner, unsafe { GetClipboardSequenceNumber() }));
+            with(|s| s.last_copy = record);
             LRESULT(0)
         }
         WM_APP_TRAY => {

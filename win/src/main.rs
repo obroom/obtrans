@@ -7,6 +7,7 @@ mod app;
 mod config;
 mod http;
 mod ocr;
+mod selection;
 mod settings;
 mod tts;
 
@@ -31,5 +32,38 @@ fn main() {
         }
         return;
     }
+    install_logger();
     app::run_app(!tray_only);
+}
+
+/// 日志写到 `%APPDATA%\ObTrans\obtrans.log` (排查问题用: 只记步骤、耗时、长度, 不记翻译的文字)。
+/// 超过 1 MB 就在启动时清掉重来
+struct FileLog(std::sync::Mutex<Option<std::fs::File>>);
+
+impl log::Log for FileLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, r: &log::Record) {
+        use std::io::Write;
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        if let Some(f) = self.0.lock().ok().as_mut().and_then(|g| g.as_mut()) {
+            let _ = writeln!(f, "{:02}-{:02} {:02}:{:02}:{:02}.{:03} [{}] {}", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, r.level(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn install_logger() {
+    let path = config::dir().join("obtrans.log");
+    let _ = std::fs::create_dir_all(config::dir());
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
+    let logger: &'static FileLog = Box::leak(Box::new(FileLog(std::sync::Mutex::new(file))));
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    log::info!("start: obtrans {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
 }

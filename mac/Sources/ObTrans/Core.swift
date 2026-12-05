@@ -53,8 +53,35 @@ enum Core {
         let body: String
     }
 
-    /// 翻译一段文字: 长文会被切成几块, 一块一个请求, 按顺序发, 最后接起来
+    /// 原文是一个英文单词时查英美音标 (有道词典的接口, 跟用哪个翻译引擎无关); 别的情况或查不到是 nil
+    private static func phonetic(_ text: String, from: Lang) async -> String? {
+        guard from == .en else { return nil }
+        let json = take(obtrans_phonetic_request(text))
+        guard !json.isEmpty, let req = try? JSONDecoder().decode(Req.self, from: Data(json.utf8)), let url = URL(string: req.url) else { return nil }
+        var r = URLRequest(url: url)
+        r.httpMethod = "POST"
+        r.httpBody = Data(req.body.utf8)
+        r.timeoutInterval = 10
+        for h in req.headers where h.count == 2 { r.setValue(h[1], forHTTPHeaderField: h[0]) }
+        guard let (data, response) = try? await URLSession.shared.data(for: r) else { return nil }
+        let s = take(obtrans_parse_phonetic(Int32((response as? HTTPURLResponse)?.statusCode ?? 0), String(decoding: data, as: UTF8.self)))
+        return s.isEmpty ? nil : s
+    }
+
+    /// 翻译一段文字: 长文会被切成几块, 一块一个请求, 按顺序发, 最后接起来。
+    /// 英文单词顺便查音标 (跟翻译同时发), 查到就排在词典释义前面
     static func translate(_ engine: Engine, _ text: String, from: Lang) async -> Result<Translation, TransError> {
+        async let ph = phonetic(text, from: from)
+        switch await translateOnly(engine, text, from: from) {
+        case .success(var t):
+            if let p = await ph { t.dict = t.dict.isEmpty ? p : p + "\n" + t.dict }
+            return .success(t)
+        case .failure(let e):
+            return .failure(e)
+        }
+    }
+
+    private static func translateOnly(_ engine: Engine, _ text: String, from: Lang) async -> Result<Translation, TransError> {
         guard let engineJSON = try? JSONEncoder().encode(engine),
               let reqs = try? JSONDecoder().decode([Req].self, from: Data(take(obtrans_requests(String(decoding: engineJSON, as: UTF8.self), text, from.rawValue)).utf8)),
               !reqs.isEmpty

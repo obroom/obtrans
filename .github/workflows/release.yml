@@ -29,14 +29,14 @@ jobs:
         shell: pwsh
         run: |
           cargo about generate about.hbs -o LICENSES-crates.md
-          $dir = "ObTrans-${{ github.ref_name }}-windows-x64"
+          $dir = "obtrans-${{ github.ref_name }}-windows-x64"
           New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item target/release/ObTrans.exe, LICENSE, LICENSES-crates.md $dir
+          Copy-Item target/release/obtrans.exe, LICENSE, LICENSES-crates.md $dir
           Compress-Archive $dir "$dir.zip"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" "ObTrans-${{ github.ref_name }}-windows-x64.zip" --title "ObTrans ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" "obtrans-${{ github.ref_name }}-windows-x64.zip" --title "ObTrans ${{ github.ref_name }}" --generate-notes
 
   macos:
     needs: windows
@@ -51,5 +51,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # ditto keeps the bundle's symlinks and signature intact (plain zip doesn't)
-          ditto -c -k --keepParent mac/dist/ObTrans.app "ObTrans-${{ github.ref_name }}-macos.zip"
-          gh release upload "${{ github.ref_name }}" "ObTrans-${{ github.ref_name }}-macos.zip"
+          ditto -c -k --keepParent mac/dist/ObTrans.app "obtrans-${{ github.ref_name }}-macos.zip"
+          gh release upload "${{ github.ref_name }}" "obtrans-${{ github.ref_name }}-macos.zip"

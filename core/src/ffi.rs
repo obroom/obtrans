@@ -72,6 +72,24 @@ pub unsafe extern "C" fn obtrans_merge_lines(text: *const c_char) -> *mut c_char
     ret(crate::merge_lines(unsafe { arg(text) }))
 }
 
+/// 原文是一个英文单词时, 查音标的请求 `{"url", "headers", "body"}` (POST); 不是单词返回空串
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_phonetic_request(text: *const c_char) -> *mut c_char {
+    ret(crate::phonetic_request(unsafe { arg(text) }).and_then(|r| serde_json::to_string(&r).ok()).unwrap_or_default())
+}
+
+/// 音标请求的响应 → 「英 /…/   美 /…/」; 查不到返回空串
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_parse_phonetic(status: i32, body: *const c_char) -> *mut c_char {
+    ret(crate::parse_phonetic(status.clamp(0, u16::MAX as i32) as u16, unsafe { arg(body) }).unwrap_or_default())
+}
+
 /// 还回上面几个函数返回的字符串
 ///
 /// # Safety

@@ -18,6 +18,12 @@ char *obtrans_parse(const char *kind, int32_t status, const char *body);
 // OCR 的多行结果合并成段落
 char *obtrans_merge_lines(const char *text);
 
+// 原文是一个英文单词时, 查音标的请求 {"url", "headers", "body"} (POST); 不是单词返回空串
+char *obtrans_phonetic_request(const char *text);
+
+// 音标请求的响应 → "英 /…/   美 /…/"; 查不到返回空串
+char *obtrans_parse_phonetic(int32_t status, const char *body);
+
 void obtrans_free(char *s);
 
 #endif

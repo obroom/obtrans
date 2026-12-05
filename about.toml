@@ -1,4 +1,4 @@
-# cargo-about: lists the licenses of the Rust crates built into ObTrans.exe.
+# cargo-about: lists the licenses of the Rust crates built into obtrans.exe.
 # The release workflow runs `cargo about generate about.hbs` and ships the result.
 # GPL-3.0 is ObTrans itself.
 accepted = ["GPL-3.0-only", "MIT", "Apache-2.0", "Zlib", "BSL-1.0", "Unlicense", "Unicode-3.0"]

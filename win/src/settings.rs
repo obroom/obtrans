@@ -615,7 +615,7 @@ fn act(hwnd: HWND, a: Act) {
             spawn_post(hwnd, WM_APP_UPDATE, || {
                 let tag = crate::http::get(RELEASES_API).ok().filter(|(status, _)| *status == 200).and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(&body).ok()?["tag_name"].as_str().map(str::to_string));
                 match tag {
-                    Some(t) if version(&t) > version(env!("CARGO_PKG_VERSION")) => (format!("有新版本 {t}：下载后退出 ObTrans，替换 ObTrans.exe 即可"), true),
+                    Some(t) if version(&t) > version(env!("CARGO_PKG_VERSION")) => (format!("有新版本 {t}：下载后退出 ObTrans，替换 obtrans.exe 即可"), true),
                     Some(_) => ("已经是最新版本".to_string(), false),
                     None => ("检查更新失败，请稍后再试".to_string(), false),
                 }

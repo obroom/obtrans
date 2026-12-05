@@ -65,8 +65,8 @@ BEGIN
       VALUE "CompanyName",      "Obroom"
       VALUE "FileDescription",  "ObTrans"
       VALUE "FileVersion",      "{ver}"
-      VALUE "InternalName",     "ObTrans"
-      VALUE "OriginalFilename", "ObTrans.exe"
+      VALUE "InternalName",     "obtrans"
+      VALUE "OriginalFilename", "obtrans.exe"
       VALUE "ProductName",      "ObTrans"
       VALUE "ProductVersion",   "{ver}"
     END
