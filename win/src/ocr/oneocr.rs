@@ -1,4 +1,4 @@
-//! (从 hotkit 的 util/oneocr.rs 复制, 只改了存放目录; 那边修了 bug 记得同步过来)
+//! (从 hotkit 的 util/oneocr.rs 复制, 改了存放目录, 多取了每行的位置; 那边修了 bug 记得同步过来)
 //! OneOCR — Windows 11 截图工具内置 OCR 引擎 (oneocr.dll) 的 Rust FFI 封装。
 //!
 //! 这是 `Windows.Media.Ocr` 的现代继任引擎 (深度学习模型), 中英混排、
@@ -26,6 +26,8 @@
 
 use std::ffi::CStr;
 use std::sync::{Mutex, OnceLock};
+
+use obtrans_core::OcrLine;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW, SetDllDirectoryW};
@@ -60,6 +62,8 @@ type FnRun = unsafe extern "system" fn(i64, *const ImageStructure, i64, *mut i64
 type FnGetCount = unsafe extern "system" fn(i64, *mut i64) -> i64;
 type FnGetSub = unsafe extern "system" fn(i64, i64, *mut i64) -> i64;
 type FnGetContent = unsafe extern "system" fn(i64, *mut *const u8) -> i64;
+/// 行的四个角 (x1,y1 … x4,y4, 左上起顺时针), 图里的像素
+type FnGetBox = unsafe extern "system" fn(i64, *mut *const [f32; 8]) -> i64;
 type FnRelease = unsafe extern "system" fn(i64) -> i64;
 
 struct Engine {
@@ -69,6 +73,7 @@ struct Engine {
     get_line_count: FnGetCount,
     get_line: FnGetSub,
     get_line_content: FnGetContent,
+    get_line_box: FnGetBox,
     release_result: FnRelease,
 }
 // 句柄是进程内一次性初始化后只读的 i64 + 函数指针; RunOcrPipeline 由外层
@@ -117,9 +122,9 @@ fn to_wide_nul(p: &std::path::Path) -> Vec<u16> {
 }
 
 /// 识别一张 top-down BGRA 位图。返回:
-/// - `Some(text)` — OneOCR 成功 (含识别到空文本时的 `Some(String::new())`);
+/// - `Some(lines)` — OneOCR 成功 (一行文字 + 它在图里的外框; 没认出字是空的);
 /// - `None` — 引擎不可用 (文件缺失/加载失败) 或识别调用失败, 调用方回落。
-pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Option<String> {
+pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Option<Vec<OcrLine>> {
     if !(MIN_DIM..=MAX_DIM).contains(&w) || !(MIN_DIM..=MAX_DIM).contains(&h) {
         return None;
     }
@@ -145,7 +150,7 @@ pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Option<String> {
             (eng.release_result)(result);
             return None;
         }
-        let mut out = String::new();
+        let mut out = Vec::new();
         for i in 0..count {
             let mut line: i64 = 0;
             if (eng.get_line)(result, i, &mut line) != 0 {
@@ -153,11 +158,21 @@ pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Option<String> {
             }
             let mut content: *const u8 = std::ptr::null();
             if (eng.get_line_content)(line, &mut content) == 0 && !content.is_null() {
-                let s = CStr::from_ptr(content as *const i8).to_string_lossy();
-                if !out.is_empty() {
-                    out.push_str("\r\n");
-                }
-                out.push_str(&s);
+                let text = CStr::from_ptr(content as *const i8).to_string_lossy().into_owned();
+                // 四个角 (左上、右上、右下、左下) → 正的外框; 拿不到位置就按行号摆, 至少顺序对。
+                // 引擎给的四边形常常歪一点点 (长行两头差好几个像素), 高度不能取最高减最低 (会虚高, 字号跟着算大):
+                // 取左右两条边的平均, 竖直方向以四个角的中心为准
+                let mut quad: *const [f32; 8] = std::ptr::null();
+                let (x, y, w, h) = if (eng.get_line_box)(line, &mut quad) == 0 && !quad.is_null() {
+                    let q = *quad;
+                    let xs = [q[0], q[2], q[4], q[6]];
+                    let x0 = xs.iter().copied().fold(f32::MAX, f32::min);
+                    let h = ((q[7] - q[1]).abs() + (q[5] - q[3]).abs()) / 2.0;
+                    (x0, (q[1] + q[3] + q[5] + q[7]) / 4.0 - h / 2.0, xs.iter().copied().fold(f32::MIN, f32::max) - x0, h)
+                } else {
+                    (0.0, i as f32 * 30.0, 1.0, 20.0)
+                };
+                out.push(OcrLine { text, x, y, w, h });
             }
         }
         (eng.release_result)(result);
@@ -243,6 +258,7 @@ unsafe fn build_engine() -> Option<Engine> {
         let get_line_count: FnGetCount = load_fn!("GetOcrLineCount", FnGetCount);
         let get_line: FnGetSub = load_fn!("GetOcrLine", FnGetSub);
         let get_line_content: FnGetContent = load_fn!("GetOcrLineContent", FnGetContent);
+        let get_line_box: FnGetBox = load_fn!("GetOcrLineBoundingBox", FnGetBox);
         let release_result: FnRelease = load_fn!("ReleaseOcrResult", FnRelease);
 
         let ok = |code: i64, what: &str| -> bool {
@@ -299,6 +315,7 @@ unsafe fn build_engine() -> Option<Engine> {
             get_line_count,
             get_line,
             get_line_content,
+            get_line_box,
             release_result,
         })
     }

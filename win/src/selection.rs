@@ -219,6 +219,18 @@ fn with_clipboard<R>(f: impl FnOnce() -> R) -> Option<R> {
 
 const CF_UNICODETEXT: u32 = 13;
 
+/// 把一段文字放进剪贴板 (截图翻译的「复制译文」)
+pub fn copy_text(text: &str) {
+    let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let done = with_clipboard(|| unsafe {
+        let _ = EmptyClipboard();
+        put(CF_UNICODETEXT, &bytes);
+    });
+    if done.is_none() {
+        log::warn!("selection: could not open the clipboard to copy");
+    }
+}
+
 /// 剪贴板已经打开的前提下读 Unicode 文字
 unsafe fn read_text() -> Option<String> {
     unsafe {

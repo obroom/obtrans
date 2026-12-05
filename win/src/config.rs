@@ -14,7 +14,10 @@ pub type Hotkey = u32;
 #[serde(default)]
 pub struct Config {
     pub hotkey: Hotkey,
+    /// 截图翻译: 框到的文字放进翻译窗口
     pub ocr_hotkey: Hotkey,
+    /// 屏幕翻译: 译文直接显示在屏幕上原文的位置
+    pub screen_hotkey: Hotkey,
     /// 当前用哪个引擎: "google" 或某个服务的 id
     pub engine: String,
     /// 用户加的 AI 服务, 顺序 = 引擎下拉里的顺序
@@ -46,6 +49,7 @@ impl Default for Config {
         Config {
             hotkey: 0x0354,     // Ctrl+Alt+T
             ocr_hotkey: 0x034F, // Ctrl+Alt+O
+            screen_hotkey: 0x0350, // Ctrl+Alt+P
             engine: "google".into(),
             services: Vec::new(),
             window: [0; 4],
@@ -64,6 +68,10 @@ pub const PRESETS: [(&str, Kind, &str, &str); 4] = [
 ];
 
 impl Config {
+    /// 三个快捷键, 按设置里的顺序: 0 翻译窗口, 1 截图翻译, 2 屏幕翻译
+    pub fn hotkeys(&mut self) -> [&mut Hotkey; 3] {
+        [&mut self.hotkey, &mut self.ocr_hotkey, &mut self.screen_hotkey]
+    }
     pub fn service(&self, id: &str) -> Option<&Service> {
         self.services.iter().find(|s| s.id == id)
     }

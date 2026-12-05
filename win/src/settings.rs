@@ -285,7 +285,12 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
     let end = match &s.page {
         Page::General => {
             y = group(pal, fonts, &mut f, x0, x1, y, "快捷键");
-            for (i, (label, desc, hk)) in [("翻译窗口", "弹出翻译窗口，再按一下收起", cfg.hotkey), ("截图翻译", "框选屏幕上的文字，识别后直接翻译", cfg.ocr_hotkey)].into_iter().enumerate() {
+            let keys = [
+                ("翻译窗口", "弹出翻译窗口，再按一下收起", cfg.hotkey),
+                ("截图翻译", "框选屏幕上的文字，识别后放进翻译窗口翻译", cfg.ocr_hotkey),
+                ("屏幕翻译", "框选屏幕上的文字，译成中文直接显示在原处", cfg.screen_hotkey),
+            ];
+            for (i, (label, desc, hk)) in keys.into_iter().enumerate() {
                 let recording = s.recording == Some(i);
                 let desc = if !recording && !app::hotkey_ok(i) { "这个快捷键被别的程序占用了，换一个" } else { desc };
                 y = row(pal, fonts, &mut f, x0, x1, y, label, desc, None, |f, r, cy| {
@@ -542,7 +547,7 @@ fn act(hwnd: HWND, a: Act) {
             }
         }
         Act::ClearHotkey(i) => {
-            config::update(|c| if i == 0 { c.hotkey = 0 } else { c.ocr_hotkey = 0 });
+            config::update(|c| *c.hotkeys()[i] = 0);
             app::register_hotkeys(); // 系统里注册着的那个也松开
         }
         Act::Autostart => {
@@ -789,7 +794,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 _ => return LRESULT(0),
             };
             if let (Some(hk), Some(i)) = (hk, recording()) {
-                config::update(|c| if i == 0 { c.hotkey = hk } else { c.ocr_hotkey = hk });
+                config::update(|c| *c.hotkeys()[i] = hk);
             }
             stop_recording(hwnd);
             LRESULT(0)

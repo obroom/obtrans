@@ -1,5 +1,5 @@
-//! (从 hotkit 的 util/ocr.rs 原样复制; 那边修了 bug 记得同步过来)
-//! WinRT `Windows.Media.Ocr` 封装 — BGRA 裸像素进, 重组好的文本出。
+//! (从 hotkit 的 util/ocr.rs 复制, 只改了出口: 每行带上位置; 那边修了 bug 记得同步过来)
+//! WinRT `Windows.Media.Ocr` 封装 — BGRA 裸像素进, 重组好的一行行文本 (带位置) 出。
 //!
 //! 引擎与语言模型都是 OS 自带组件, 完全离线, 不带任何模型进包。
 //! 必须在已 `CoInitializeEx` 的后台线程调用 (`RecognizeAsync(..).get()` 阻塞
@@ -13,6 +13,7 @@
 //! 有连续 CJK 的行信 CJK 引擎, 纯拉丁行信拉丁引擎。没装互补语言包时
 //! 自动退回单引擎, 行为同旧版。
 
+use obtrans_core::OcrLine;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Storage::Streams::DataWriter;
@@ -50,7 +51,7 @@ struct LineData {
 
 /// 识别一张 top-down BGRA 位图 (w*h*4 字节, GetDIBits biHeight 取负的输出)。
 /// 调用方保证 w/h ≤ [`MAX_IMAGE_DIMENSION`]。
-pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Result<String, OcrError> {
+pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, OcrError> {
     let (primary, secondary, primary_is_cjk) = create_engines()?;
 
     // Vec<u8> → IBuffer: DataWriter 是最直路径 (不引 Cryptography 命名空间)
@@ -102,13 +103,15 @@ pub fn recognize_bgra(pixels: &[u8], w: i32, h: i32) -> Result<String, OcrError>
             };
             merge_lines(cjk, latin)
         }
-        _ => primary_lines
-            .into_iter()
-            .map(|l| l.text)
-            .collect::<Vec<_>>()
-            .join("\r\n"),
+        _ => primary_lines.into_iter().map(LineData::into_line).collect(),
     };
     Ok(text)
+}
+
+impl LineData {
+    fn into_line(self) -> OcrLine {
+        OcrLine { x: self.left, y: self.top, w: self.right - self.left, h: self.bottom - self.top, text: self.text }
+    }
 }
 
 /// 语言策略:
@@ -245,7 +248,7 @@ fn extract_lines(result: &OcrResult) -> Vec<LineData> {
 ///   字母数字量, 拉丁侧信息量更大才换 (防误杀 "A股" 这类真实短混排)。
 ///
 /// 未匹配的拉丁行 (CJK 引擎整行漏掉的) 按纵坐标插回。
-fn merge_lines(cjk: Vec<LineData>, latin: Vec<LineData>) -> String {
+fn merge_lines(cjk: Vec<LineData>, latin: Vec<LineData>) -> Vec<OcrLine> {
     // 每条拉丁行 → 唯一归属的骨架行索引 (取纵向重叠最大者)
     let mut assigned: Vec<Option<usize>> = Vec::with_capacity(latin.len());
     for ll in &latin {
@@ -264,8 +267,7 @@ fn merge_lines(cjk: Vec<LineData>, latin: Vec<LineData>) -> String {
         assigned.push(best.map(|(j, _)| j));
     }
 
-    // (top, left, text)
-    let mut entries: Vec<(f32, f32, String)> = Vec::new();
+    let mut entries: Vec<OcrLine> = Vec::new();
     for (j, l) in cjk.iter().enumerate() {
         let mut matched: Vec<&LineData> = latin
             .iter()
@@ -281,26 +283,18 @@ fn merge_lines(cjk: Vec<LineData>, latin: Vec<LineData>) -> String {
             .join(" ");
 
         let chosen = decide_line(&l.text, &latin_text);
-        entries.push((l.top, l.left, chosen));
+        entries.push(OcrLine { text: chosen, x: l.left, y: l.top, w: l.right - l.left, h: l.bottom - l.top });
     }
 
     // CJK 引擎整行漏掉、只有拉丁引擎认出来的行
-    for (i, ll) in latin.iter().enumerate() {
+    for (i, ll) in latin.into_iter().enumerate() {
         if assigned[i].is_none() && !ll.text.trim().is_empty() {
-            entries.push((ll.top, ll.left, ll.text.clone()));
+            entries.push(ll.into_line());
         }
     }
 
-    entries.sort_by(|a, b| {
-        a.0.partial_cmp(&b.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-    });
+    entries.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
     entries
-        .into_iter()
-        .map(|e| e.2)
-        .collect::<Vec<_>>()
-        .join("\r\n")
 }
 
 /// 单行择优, 规则见 [`merge_lines`] 文档。

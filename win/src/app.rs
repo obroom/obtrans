@@ -22,7 +22,7 @@ use crate::config;
 pub const CLS: PCWSTR = w!("ObTransMain");
 pub const NAME: &str = "ObTrans";
 /// 强调色 (开关、选中项): 图标上的那个蓝 #2B7DE9 (COLORREF 是 0x00BBGGRR)
-const ACCENT: COLORREF = COLORREF(0x00E97D2B);
+pub const ACCENT: COLORREF = COLORREF(0x00E97D2B);
 
 /// 第二个实例让已经开着的那个把窗口亮出来
 pub const WM_APP_SHOW: u32 = WM_APP + 1;
@@ -36,10 +36,13 @@ pub const WM_APP_CONFIG: u32 = WM_APP + 5;
 
 const HK_POPUP: i32 = 1;
 const HK_OCR: i32 = 2;
+const HK_SCREEN: i32 = 3;
 const TIMER_OCR: usize = 1;
 const TIMER_COPIED: usize = 2;
 /// 取选中文字的保底时限
 const TIMER_GRAB: usize = 3;
+/// 同 TIMER_OCR, 屏幕翻译的
+const TIMER_SCREEN: usize = 4;
 /// 选中的文字取到了: wParam = 第几次取, lParam = `Box<Option<String>>`
 const WM_APP_SELECTION: u32 = WM_APP + 6;
 
@@ -75,7 +78,7 @@ struct State {
     /// 引擎菜单里的 (id, 名字), 顺序同菜单
     engines: Vec<(String, String)>,
     /// 两个快捷键注册上了没有 (被别的程序占了就是 false)
-    hotkey_ok: [bool; 2],
+    hotkey_ok: [bool; 3],
     /// 点截图按钮时窗口是开着的: 取消框选后要把它亮回来
     reshow: bool,
     /// 第几次取选中文字, 和是不是正在取 (超时 / 又按了一次之后, 晚回来的结果对不上号就扔掉)
@@ -194,7 +197,7 @@ pub fn hotkey_text(hk: config::Hotkey) -> String {
     s
 }
 
-/// 按配置 (重新) 注册两个全局快捷键
+/// 按配置 (重新) 注册三个全局快捷键
 pub fn register_hotkeys() {
     let Some(hwnd) = main_hwnd() else { return };
     let cfg = config::get();
@@ -202,7 +205,7 @@ pub fn register_hotkeys() {
         let _ = UnregisterHotKey(Some(hwnd), id);
         hk & 0xFF == 0 || RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(hk >> 8) | MOD_NOREPEAT, hk & 0xFF).is_ok()
     };
-    let ok = [reg(HK_POPUP, cfg.hotkey), reg(HK_OCR, cfg.ocr_hotkey)];
+    let ok = [reg(HK_POPUP, cfg.hotkey), reg(HK_OCR, cfg.ocr_hotkey), reg(HK_SCREEN, cfg.screen_hotkey)];
     with(|s| s.hotkey_ok = ok);
 }
 
@@ -212,6 +215,7 @@ pub fn suspend_hotkeys() {
         unsafe {
             let _ = UnregisterHotKey(Some(hwnd), HK_POPUP);
             let _ = UnregisterHotKey(Some(hwnd), HK_OCR);
+            let _ = UnregisterHotKey(Some(hwnd), HK_SCREEN);
         }
     }
 }
@@ -233,10 +237,15 @@ pub fn config_changed() {
 
 /// 发请求、解析、接起来。阻塞, 在后台线程调 (设置窗口的「测试」也用它)
 pub fn run(engine: &Engine, text: &str, from: Lang) -> Result<Translation, String> {
+    send_all(engine.kind, requests(engine, text, from))
+}
+
+/// 挨个把请求发出去, 各块的译文接起来
+pub fn send_all(kind: obtrans_core::Kind, reqs: Vec<obtrans_core::HttpReq>) -> Result<Translation, String> {
     let mut parts = Vec::new();
-    for req in requests(engine, text, from) {
+    for req in reqs {
         let (status, body) = crate::http::post(&req)?;
-        parts.push(parse(engine.kind, status, &body)?);
+        parts.push(parse(kind, status, &body)?);
     }
     Ok(join(parts))
 }
@@ -502,24 +511,29 @@ fn hide_popup() {
     }
 }
 
-/// 截图翻译: 先把自己的窗口藏起来 (不然会被截进去), 等它从屏幕上消失再冻结画面
-fn start_ocr() {
+/// 截图翻译 (框到的文字放进翻译窗口) / 屏幕翻译 (screen: 译文直接显示在屏幕上原文的位置)。
+/// 先把自己的窗口藏起来 (不然会被截进去), 等它从屏幕上消失再冻结画面
+fn start_ocr(screen: bool) {
     let Some(hwnd) = main_hwnd() else { return };
     unsafe {
         let visible = IsWindowVisible(hwnd).as_bool();
         with(|s| s.reshow = visible);
+        // 屏幕翻译一次只留一张: 上一张先关掉 (也免得被截进去)
+        let shown = screen && crate::inplace::close();
         if visible {
             hide_popup();
-            SetTimer(Some(hwnd), TIMER_OCR, 200, None);
+        }
+        if visible || shown {
+            SetTimer(Some(hwnd), if screen { TIMER_SCREEN } else { TIMER_OCR }, 200, None);
         } else {
-            begin_capture(hwnd);
+            begin_capture(hwnd, screen);
         }
     }
 }
 
-fn begin_capture(hwnd: HWND) {
+fn begin_capture(hwnd: HWND, screen: bool) {
     // 没开始成 (上一次还在认 / 截屏失败): 当成取消, 把刚藏起来的窗口亮回来
-    if !crate::ocr::start(hwnd, WM_APP_OCR) {
+    if !crate::ocr::start(hwnd, WM_APP_OCR, screen) {
         on_ocr(None);
     }
 }
@@ -532,18 +546,24 @@ fn on_ocr(result: Option<Result<String, String>>) {
                 show_popup(false);
             }
         }
-        Some(Ok(text)) => {
-            set_text(item(IDC_IN), &merge_lines(&text).replace('\n', "\r\n"));
-            show_popup(false);
-            send(item(IDC_IN), EM_SETSEL, usize::MAX, 0); // 这回是来看的, 不要全选的那片蓝
-            translate();
-        }
-        Some(Err(e)) => {
-            with(|s| s.seq += 1); // 作废还在路上的翻译, 免得它盖掉这条提示
-            show_popup(false);
-            set_text(item(IDC_OUT), &format!("⚠ {e}"));
-        }
+        Some(Ok(text)) => open_text(&merge_lines(&text)),
+        Some(Err(e)) => ocr_failed(e),
     }
+}
+
+/// 把一段文字放进原文框, 亮出窗口, 直接翻 (截图翻译的结果; 换行是 '\n')
+pub fn open_text(text: &str) {
+    set_text(item(IDC_IN), &text.replace('\n', "\r\n"));
+    show_popup(false);
+    send(item(IDC_IN), EM_SETSEL, usize::MAX, 0); // 这回是来看的, 不要全选的那片蓝
+    translate();
+}
+
+/// 截图翻译没成 (没认出字 / 翻译出错): 亮出窗口, 原因写在译文框里
+pub fn ocr_failed(e: String) {
+    with(|s| s.seq += 1); // 作废还在路上的翻译, 免得它盖掉这条提示
+    show_popup(false);
+    set_text(item(IDC_OUT), &format!("⚠ {e}"));
 }
 
 // ───────────── 托盘 ─────────────
@@ -562,8 +582,8 @@ fn tray(add: bool) {
 fn tray_menu(hwnd: HWND) {
     let cfg = config::get();
     let label = |name: &str, hk: config::Hotkey| if hk & 0xFF == 0 { name.to_string() } else { format!("{name}\t{}", hotkey_text(hk)) };
-    let (a, b) = (label("翻译窗口", cfg.hotkey), label("截图翻译", cfg.ocr_hotkey));
-    let items = [(1, a.as_str(), true), (2, b.as_str(), true), (0, "", true), (3, "设置…", true), (0, "", true), (4, "退出", true)];
+    let (a, b, c) = (label("翻译窗口", cfg.hotkey), label("截图翻译", cfg.ocr_hotkey), label("屏幕翻译", cfg.screen_hotkey));
+    let items = [(1, a.as_str(), true), (2, b.as_str(), true), (5, c.as_str(), true), (0, "", true), (3, "设置…", true), (0, "", true), (4, "退出", true)];
     let mut pt = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut pt);
@@ -572,7 +592,8 @@ fn tray_menu(hwnd: HWND) {
     }
     match popup_menu(hwnd, rect(pt.x, pt.y, pt.x, pt.y), false, &items, 0) {
         1 => show_popup(false),
-        2 => start_ocr(),
+        2 => start_ocr(false),
+        5 => start_ocr(true),
         3 => crate::settings::open(),
         4 => unsafe {
             let _ = DestroyWindow(hwnd);
@@ -660,7 +681,7 @@ pub fn run_app(show: bool) {
         // 原文框右上角的 ✕: 有字才出现, 点了清空原文 (译文跟着清, 见 EN_CHANGE)
         obui::search_edit::attach(input);
 
-        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 2], reshow: false, grab_seq: 0, grabbing: false, last_copy: None, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 3], reshow: false, grab_seq: 0, grabbing: false, last_copy: None, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
         tooltips(hwnd);
         dress(hwnd, dark, pal.card, pal.fg);
         if dark {
@@ -877,7 +898,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     set_text(item(IDC_COPY), G_DONE);
                     unsafe { SetTimer(Some(hwnd), TIMER_COPIED, 1000, None) };
                 }
-                IDC_OCR => start_ocr(),
+                IDC_OCR => start_ocr(false),
                 IDC_SETTINGS => {
                     hide_popup(); // 翻译窗口是置顶的, 不收起会盖住设置窗口
                     crate::settings::open();
@@ -889,7 +910,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_HOTKEY => {
             match wp.0 as i32 {
                 HK_POPUP => on_popup_hotkey(hwnd),
-                HK_OCR => start_ocr(),
+                HK_OCR => start_ocr(false),
+                HK_SCREEN => start_ocr(true),
                 _ => {}
             }
             LRESULT(0)
@@ -899,7 +921,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let _ = KillTimer(Some(hwnd), wp.0);
             }
             match wp.0 {
-                TIMER_OCR => begin_capture(hwnd),
+                TIMER_OCR => begin_capture(hwnd, false),
+                TIMER_SCREEN => begin_capture(hwnd, true),
                 TIMER_COPIED => set_text(item(IDC_COPY), G_COPY),
                 TIMER_GRAB => on_selection(None, crate::selection::Grabbed::Nothing),
                 _ => {}

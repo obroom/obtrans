@@ -1,4 +1,4 @@
-//! 截图 OCR: 冻结屏幕 → 拖框选一块 → 后台识别 → 把文字投回给主窗口。
+//! 截图 OCR: 冻结屏幕 → 拖框选一块 → 后台识别 → 把文字投回给主窗口, 或者交给 [`crate::inplace`] 把译文画回屏幕。
 //!
 //! 框选窗口改自 hotkit 的 `window/ocr_capture.rs` (交互同系统截图工具: Esc / 右键取消),
 //! 区别只在出口: 那边写剪贴板 + 提示, 这边 `PostMessageW(target, done_msg, 0, Box<Result<String, String>>)`。
@@ -10,6 +10,7 @@ mod winrt;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use obtrans_core::OcrLine;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -38,6 +39,10 @@ struct Capture {
     /// 重画用的后备位图: 建一次一直用 (双 4K 屏有 60 多 MB, 拖动时每帧新建会卡)
     buf: HBITMAP,
     size: (i32, i32),
+    /// 快照左上角在屏幕上的位置 (虚拟桌面的原点, 可以是负的)
+    origin: (i32, i32),
+    /// 译文画回屏幕上 (不投给主窗口)
+    inplace: bool,
     /// 拖动中的 (起点, 当前点), 客户区坐标
     drag: Option<(POINT, POINT)>,
     /// 上一帧画过的选区 (含边框), 用来算要重画哪一块
@@ -54,8 +59,9 @@ thread_local! {
 }
 
 /// 开始框选。识别完 (或没认出字) 给 target 投一条 done_msg, lParam 是 `Box<Result<String, String>>` 的裸指针,
-/// 收的人负责 `Box::from_raw`; 取消框选投的 lParam 是 0。返回 false = 正忙或截屏失败, 没开始 (这时什么都不投)
-pub fn start(target: HWND, done_msg: u32) -> bool {
+/// 收的人负责 `Box::from_raw`; 取消框选投的 lParam 是 0。返回 false = 正忙或截屏失败, 没开始 (这时什么都不投)。
+/// inplace = 框完不投给 target, 交给 [`crate::inplace`] 在原地显示译文 (取消还是会投那条 0)
+pub fn start(target: HWND, done_msg: u32, inplace: bool) -> bool {
     if STATE.with(|s| s.borrow().is_some()) || OCR_IN_FLIGHT.load(Ordering::Acquire) {
         return false;
     }
@@ -76,7 +82,7 @@ pub fn start(target: HWND, done_msg: u32) -> bool {
         let _ = ReleaseDC(None, screen_dc);
         b
     };
-    STATE.with(|s| *s.borrow_mut() = Some(Capture { snapshot, dimmed, buf, size: (w, h), drag: None, last_sel: None, target: (target.0 as isize, done_msg), submitted: false }));
+    STATE.with(|s| *s.borrow_mut() = Some(Capture { snapshot, dimmed, buf, size: (w, h), origin: (x, y), inplace, drag: None, last_sel: None, target: (target.0 as isize, done_msg), submitted: false }));
 
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -183,23 +189,49 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 if r.right - r.left < MIN_SELECTION || r.bottom - r.top < MIN_SELECTION {
                     return None;
                 }
-                let px = extract_region(st, r)?;
+                let px = extract_region(st, r, true)?;
+                // 原地显示要一份原样的 (不垫白边不缩小), 拿来当底图; 它在屏幕上的位置也记下
+                let shown = if st.inplace { Some((extract_region(st, r, false)?, POINT { x: st.origin.0 + r.left, y: st.origin.1 + r.top })) } else { None };
                 st.submitted = true;
-                Some((px, st.target))
+                Some((px, shown, st.target))
             });
-            // 先关窗口 (桌面马上恢复), 识别放后台; 标志要在起线程之前置上
-            close();
-            if let Some(((pixels, w, h), (target, done_msg))) = job {
-                OCR_IN_FLIGHT.store(true, Ordering::Release);
-                std::thread::spawn(move || {
-                    let result = Box::new(recognize_in_child(&pixels, w, h));
+            let Some((region, shown, (target, done_msg))) = job else {
+                close();
+                return LRESULT(0);
+            };
+            // 识别放后台; 标志要在起线程之前置上
+            OCR_IN_FLIGHT.store(true, Ordering::Release);
+            // 认完 (或者这个闭包没被调用就丢掉了) 把标志放下
+            struct InFlight;
+            impl Drop for InFlight {
+                fn drop(&mut self) {
                     OCR_IN_FLIGHT.store(false, Ordering::Release);
-                    let ptr = Box::into_raw(result);
-                    // 主窗口没了 (程序正在退出): 自己收回来, 不漏
-                    if unsafe { PostMessageW(Some(HWND(target as *mut _)), done_msg, WPARAM(0), LPARAM(ptr as isize)) }.is_err() {
-                        drop(unsafe { Box::from_raw(ptr) });
-                    }
-                });
+                }
+            }
+            let flag = InFlight;
+            let recognize = move || {
+                let _flag = flag;
+                recognize_in_child(&region)
+            };
+            match shown {
+                // 先把结果窗口亮出来再关自己: 这时前台还是我们的, 它才拿得到焦点 (Esc、点别处关闭都靠焦点)。
+                // 反过来的话, 自己一关前台就落到别的程序手里, 再想要回来系统不一定给 (实测)
+                Some((raw, at)) => {
+                    crate::inplace::show(at, raw.pixels, raw.w, raw.h, recognize);
+                    close();
+                }
+                None => {
+                    // 先关窗口: 桌面马上恢复
+                    close();
+                    std::thread::spawn(move || {
+                        let result = Box::new(recognize().map(|lines| lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")));
+                        let ptr = Box::into_raw(result);
+                        // 主窗口没了 (程序正在退出): 自己收回来, 不漏
+                        if unsafe { PostMessageW(Some(HWND(target as *mut _)), done_msg, WPARAM(0), LPARAM(ptr as isize)) }.is_err() {
+                            drop(unsafe { Box::from_raw(ptr) });
+                        }
+                    });
+                }
             }
             LRESULT(0)
         }
@@ -237,8 +269,9 @@ pub const CHILD_ARG: &str = "--ocr-child";
 /// 为什么不在本进程里认: OneOCR 的模型有 58 MB, 加载后进程多占约 120 MB 而且放不掉 (实测);
 /// 这个程序平时只占几 MB, 不能因为用过一次截图翻译就一直背着。每次重新加载模型约 0.5 秒, 截图翻译等得起。
 ///
-/// 像素从子进程的标准输入送进去 (宽、高各 4 字节 + BGRA), 结果从标准输出拿回来; 退出码 0 = 文字, 非 0 = 出错原因
-fn recognize_in_child(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
+/// 像素从子进程的标准输入送进去 (宽、高各 4 字节 + BGRA), 结果从标准输出拿回来; 退出码 0 = 认出的各行
+/// (一行一条: `x\ty\t宽\t高\t文字`), 非 0 = 出错原因。返回的位置已经换算回选区里的像素 (去掉垫的白边和缩放)
+fn recognize_in_child(region: &Region) -> Result<Vec<OcrLine>, String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -248,12 +281,21 @@ fn recognize_in_child(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
     let mut child = Command::new(exe).arg(CHILD_ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn().map_err(fail)?;
     {
         let mut stdin = child.stdin.take().ok_or("文字识别没能启动")?;
-        stdin.write_all(&w.to_le_bytes()).and_then(|_| stdin.write_all(&h.to_le_bytes())).and_then(|_| stdin.write_all(pixels)).map_err(fail)?;
+        stdin.write_all(&region.w.to_le_bytes()).and_then(|_| stdin.write_all(&region.h.to_le_bytes())).and_then(|_| stdin.write_all(&region.pixels)).map_err(fail)?;
     } // 这里关掉标准输入, 子进程才知道读完了
     let out = child.wait_with_output().map_err(fail)?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.status.success() {
-        Ok(text)
+        let (ox, oy, k) = (region.offset.0 as f32, region.offset.1 as f32, 1.0 / region.scale as f32);
+        Ok(text
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(5, '\t');
+                let mut num = || it.next()?.parse::<f32>().ok();
+                let (x, y, w, h) = (num()?, num()?, num()?, num()?);
+                Some(OcrLine { x: (x - ox) * k, y: (y - oy) * k, w: w * k, h: h * k, text: it.next()?.to_string() })
+            })
+            .collect())
     } else if text.is_empty() {
         Err("文字识别失败 (识别进程意外退出)".to_string())
     } else {
@@ -273,19 +315,20 @@ pub fn child_main() -> i32 {
         return 2;
     }
     let (code, text) = match recognize(&input[8..], w, h) {
-        Ok(t) => (0, t),
+        // 文字里的制表符和换行换成空格: 它们是这里的分隔符
+        Ok(lines) => (0, lines.iter().map(|l| format!("{}\t{}\t{}\t{}\t{}\n", l.x, l.y, l.w, l.h, l.text.replace(['\t', '\r', '\n'], " "))).collect()),
         Err(e) => (1, e),
     };
     let _ = std::io::stdout().write_all(text.as_bytes());
     code
 }
 
-/// 就地识别 (子进程里调)。Ok("") 不会出现: 没认出字算 Err
-fn recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
+/// 就地识别 (子进程里调)。空的不会出现: 没认出字算 Err
+fn recognize(pixels: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let text = match oneocr::recognize_bgra(pixels, w, h) {
+    let lines = match oneocr::recognize_bgra(pixels, w, h) {
         Some(t) => {
             log::debug!("ocr: via oneocr");
             t
@@ -299,7 +342,7 @@ fn recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
             }
         }
     };
-    if text.trim().is_empty() { Err("没有识别到文字".to_string()) } else { Ok(text) }
+    if lines.iter().all(|l| l.text.trim().is_empty()) { Err("没有识别到文字".to_string()) } else { Ok(lines) }
 }
 
 /// 暗图打底 → 选区从原图贴回来 (挖亮) + 边框 → 一次贴到屏幕
@@ -399,14 +442,25 @@ fn make_dimmed(snapshot: HBITMAP, w: i32, h: i32) -> Option<HBITMAP> {
     }
 }
 
-/// 从快照里抠出选区: 自顶向下的 BGRA 像素。太大 (超过备用引擎的上限) 先等比缩小;
-/// 太小 (OneOCR 要求每边至少 50) 垫白边
-fn extract_region(st: &Capture, r: RECT) -> Option<(Vec<u8>, i32, i32)> {
+/// 抠出来的一块: 自顶向下的 BGRA 像素
+struct Region {
+    pixels: Vec<u8>,
+    w: i32,
+    h: i32,
+    /// 选区的左上角在这张图里的位置 (垫了白边就不是 0)
+    offset: (i32, i32),
+    /// 这张图 / 选区原来的大小 (缩小过就小于 1)
+    scale: f64,
+}
+
+/// 从快照里抠出选区。for_ocr = 给引擎认的: 太大 (超过备用引擎的上限) 先等比缩小,
+/// 太小 (OneOCR 要求每边至少 50) 垫白边; 否则原样抠
+fn extract_region(st: &Capture, r: RECT, for_ocr: bool) -> Option<Region> {
     let (sel_w, sel_h) = (r.right - r.left, r.bottom - r.top);
-    let scale = 1.0_f64.min(winrt::MAX_IMAGE_DIMENSION as f64 / sel_w.max(sel_h) as f64);
+    let scale = if for_ocr { 1.0_f64.min(winrt::MAX_IMAGE_DIMENSION as f64 / sel_w.max(sel_h) as f64) } else { 1.0 };
     let (cw, ch) = (((sel_w as f64 * scale) as i32).max(1), ((sel_h as f64 * scale) as i32).max(1));
     // 框一行小字时高度常常不到 50: 四周垫白, 字留在中间
-    let (pw, ph) = (cw.max(64), ch.max(64));
+    let (pw, ph) = if for_ocr { (cw.max(64), ch.max(64)) } else { (cw, ch) };
     let (ox, oy) = ((pw - cw) / 2, (ph - ch) / 2);
     unsafe {
         let screen_dc = GetDC(None);
@@ -451,7 +505,7 @@ fn extract_region(st: &Capture, r: RECT) -> Option<(Vec<u8>, i32, i32)> {
         for px in buf.as_chunks_mut::<4>().0 {
             px[3] = 0xFF;
         }
-        Some((buf, pw, ph))
+        Some(Region { pixels: buf, w: pw, h: ph, offset: (ox, oy), scale })
     }
 }
 
@@ -493,10 +547,15 @@ mod tests {
     #[ignore]
     fn engines_read_mixed_text() {
         let px = render(&[w!("Translate this sentence, please."), w!("截图翻译：中英文 mixed 识别 2026")], 900, 160);
-        let check = |name: &str, text: String| {
-            println!("{name}: {text:?}");
-            let flat = text.replace(' ', "");
-            assert!(flat.contains("Translatethissentence") && flat.contains("截图翻译") && flat.contains("2026"), "{name}: {text}");
+        let check = |name: &str, lines: Vec<OcrLine>| {
+            println!("{name}: {lines:?}");
+            let flat = lines.iter().map(|l| l.text.replace(' ', "")).collect::<String>();
+            assert!(flat.contains("Translatethissentence") && flat.contains("截图翻译") && flat.contains("2026"), "{name}: {lines:?}");
+            // 位置: 两行, 字是从 (30, 20) 和 (30, 80) 画起的 36 像素高的字
+            assert_eq!(lines.len(), 2, "{name}");
+            for (l, top) in lines.iter().zip([20.0, 80.0]) {
+                assert!((l.x - 30.0).abs() < 12.0 && l.y > top - 6.0 && l.y + l.h < top + 60.0 && l.h > 20.0 && l.w > 300.0, "{name}: {l:?}");
+            }
         };
         check("oneocr", oneocr::recognize_bgra(&px, 900, 160).expect("OneOCR 不可用 (没有 Win11 截图工具?)"));
         unsafe {

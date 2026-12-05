@@ -21,9 +21,15 @@ Small and light: on Windows it is one native exe of about 0.5 MB, written in Rus
 - **Words and long texts** — an English word also shows its British and American IPA and its dictionary meanings
   by part of speech; long texts are split into chunks and translated in order.
 - **Screenshot translation** — `Ctrl+Alt+O` (macOS `⌃⌥O`) freezes the screen; drag a box around some text and
-  it is recognized and translated. It uses the OCR built into the system, so nothing is downloaded: on Windows 11
-  the engine of the Snipping Tool (the most accurate one, mixed Chinese and English included), otherwise the
-  Windows OCR; on macOS, Vision.
+  it is recognized, put into the window and translated. It uses the OCR built into the system, so nothing is
+  downloaded: on Windows 11 the engine of the Snipping Tool (the most accurate one, mixed Chinese and English
+  included), otherwise the Windows OCR; on macOS, Vision.
+- **Screen translation** (Windows) — `Ctrl+Alt+P` works the same way, but the translation is drawn right on the
+  screen, over the original text: a band of light sweeps across and the text turns into Chinese. Whatever the
+  language of the original (English, Japanese…), the result is Chinese; lines already in Chinese are left alone.
+  The translated piece stays pinned to the screen like a sticker: drag to move it, scroll to zoom, `Ctrl+C` copies
+  the translation, a double click or `Esc` closes it, and the right-click menu can also copy the original or send
+  it to the window.
 - **Direction** — detected automatically, or fixed to English → Chinese or Chinese → English from the menu.
 - **Engines** — Google Translate by default (free, no key). Add your own AI services under Settings →
   Translation engines: anything with an OpenAI-compatible API (DeepSeek, OpenAI, a local model…) or the Anthropic

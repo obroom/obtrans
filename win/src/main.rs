@@ -6,6 +6,7 @@
 mod app;
 mod config;
 mod http;
+mod inplace;
 mod ocr;
 mod selection;
 mod settings;
