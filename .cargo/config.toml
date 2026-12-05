@@ -1,0 +1,3 @@
+# C 运行库静态链进 exe: 没装过 VC++ 运行库的干净 Windows 上也能启动 (不报「找不到 VCRUNTIME140_1.dll」)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

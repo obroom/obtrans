@@ -1,0 +1,5 @@
+/target
+/mac/.build
+/mac/dist
+/mac/lib
+.DS_Store

@@ -1,0 +1,94 @@
+# ObTrans
+
+**English** · [简体中文](README.zh-CN.md)
+
+A free, open-source Chinese ⇄ English translator for Windows and macOS. It waits in the tray (menu bar): press a
+hotkey, type a word or paste a long text, and the translation is there. Select text anywhere on the screen to
+translate it, and have either side read aloud.
+
+Small and light: on Windows it is one native exe of about 0.5 MB, written in Rust on plain Win32, using about
+2 MB of private memory while it waits in the tray.
+
+## What it does
+
+- **Hotkey popup** — `Ctrl+Alt+T` (macOS `⌃⌥T`) opens the window, pressing it again closes it. `Enter`
+  translates, `Shift+Enter` starts a new line, `Esc` hides the window.
+- **Words and long texts** — a single word also shows its dictionary meanings by part of speech; long texts are
+  split into chunks and translated in order.
+- **Screenshot translation** — `Ctrl+Alt+O` (macOS `⌃⌥O`) freezes the screen; drag a box around some text and
+  it is recognized and translated. It uses the OCR built into the system, so nothing is downloaded: on Windows 11
+  the engine of the Snipping Tool (the most accurate one, mixed Chinese and English included), otherwise the
+  Windows OCR; on macOS, Vision.
+- **Direction** — detected automatically, or fixed to English → Chinese or Chinese → English from the menu.
+- **Engines** — Google Translate by default (free, no key). Add your own AI services under Settings →
+  Translation engines: anything with an OpenAI-compatible API (DeepSeek, OpenAI, a local model…) or the Anthropic
+  API (Claude). Presets fill in the address and model; keys are stored encrypted (Windows DPAPI / macOS
+  Keychain).
+- **Read aloud** — the system voices, offline.
+- Follows the system proxy settings, and the system's light or dark theme.
+
+## Building
+
+### Windows
+
+```powershell
+git clone https://github.com/obroom/obtrans
+cd obtrans
+cargo build --release -p obtrans      # target\release\ObTrans.exe
+cargo test
+```
+
+The C runtime is linked statically (`.cargo/config.toml`), so the exe runs on a clean Windows without the
+VC++ redistributable. `ObTrans.exe --tray` starts without opening the window (that is what "Start with Windows"
+uses).
+
+### macOS
+
+On a Mac with rustup and the Xcode command line tools:
+
+```sh
+sh mac/build.sh      # mac/dist/ObTrans.app, universal (Apple silicon and Intel)
+```
+
+The app is signed ad hoc, which is enough for your own Mac. The first screenshot translation asks for the
+Screen Recording permission.
+
+## How it is put together
+
+```
+core/   the translation logic in Rust: direction, requests and responses for each engine, splitting long texts,
+        joining OCR lines into paragraphs. No networking and no UI, shared by both platforms
+win/    the Windows app (Rust, Win32, obui)
+mac/    the macOS app (Swift, AppKit), linking core as a static library
+```
+
+Requests go out through each system's own HTTP stack (WinHTTP on Windows, URLSession on macOS), so no HTTP or
+TLS library is bundled and the system proxy just works.
+
+## Built on
+
+- [obui](https://github.com/obroom/obui) — the shared Win32 UI parts (cards, dialogs, dark mode), MIT-licensed
+  and fetched from GitHub by Cargo.
+- The interface of the Snipping Tool's OCR engine (`oneocr.dll`) comes from the community project
+  [AuroraWright/oneocr](https://github.com/AuroraWright/oneocr). ObTrans does not ship that engine: it uses the
+  copy already installed with the Snipping Tool, and falls back to the Windows OCR when there is none.
+
+## Requirements
+
+- Windows 10 or later, x64. The best OCR needs the Snipping Tool of Windows 11; on Windows 10 install the OCR
+  language pack for Chinese or English (Settings → Time & language → Language).
+- macOS 13 or later.
+- To build on Windows: Rust 1.88+ (edition 2024) with the MSVC toolchain, and the Windows SDK (`rc.exe` embeds
+  the icon and version info).
+
+## License
+
+ObTrans is free software under the [GNU General Public License, version 3 only](LICENSE)
+(SPDX: `GPL-3.0-only`). The author also offers it under other terms; for a commercial license, contact the
+author through GitHub.
+
+Contributions are welcome. By submitting one, you agree that the author may distribute it under the GPL and
+under other licenses as well.
+
+Google Translate, DeepSeek, OpenAI, Claude, Windows and macOS are trademarks of their respective owners. ObTrans
+is not affiliated with them.

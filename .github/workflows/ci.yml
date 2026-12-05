@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      # No --locked: obui comes from GitHub and the committed Cargo.lock doesn't pin it
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The tests that need the network, the system OCR or a voice are #[ignore]d
+      - run: cargo test --workspace
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p obtrans-core
+      # Builds the Rust core for both chips, the Swift app, and ObTrans.app
+      - run: sh mac/build.sh

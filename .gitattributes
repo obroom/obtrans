@@ -1,0 +1,2 @@
+# 脚本在 Mac 上跑, 换行必须是 LF (Windows 上签出也别转成 CRLF)
+*.sh text eol=lf

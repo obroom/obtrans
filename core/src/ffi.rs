@@ -1,0 +1,110 @@
+//! C 接口, 给 Mac 的 Swift 壳用 (头文件: mac/Sources/CObTrans/include/obtrans.h)。
+//!
+//! 进出都是 UTF-8 的 C 字符串, 结构化的数据走 JSON: 这样接口只有几个函数, Swift 那边不用对结构体布局。
+//! 返回的字符串要用 [`obtrans_free`] 还回来。
+
+use std::ffi::{CStr, CString, c_char};
+
+use crate::{Engine, Kind, Lang};
+
+/// 空指针 / 不是 UTF-8 → 空串
+unsafe fn arg<'a>(p: *const c_char) -> &'a str {
+    if p.is_null() {
+        return "";
+    }
+    unsafe { CStr::from_ptr(p) }.to_str().unwrap_or("")
+}
+
+fn ret(s: String) -> *mut c_char {
+    // C 字符串里不能有 NUL
+    CString::new(s.replace('\0', "")).unwrap_or_default().into_raw()
+}
+
+fn lang(s: &str) -> Lang {
+    if s == "zh" { Lang::Zh } else { Lang::En }
+}
+
+/// 原文的语言: "zh" 或 "en"
+///
+/// # Safety
+/// 字符串参数 (这里和下面几个函数一样) 要么是空指针, 要么指向以 NUL 结尾、调用期间不被改动的 C 字符串
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_detect(text: *const c_char) -> *mut c_char {
+    ret(if crate::detect(unsafe { arg(text) }) == Lang::Zh { "zh" } else { "en" }.to_string())
+}
+
+/// engine_json = `{"kind": "google" | "openai" | "anthropic", "base_url", "key", "model"}`, from = "zh" | "en"。
+/// 返回 `[{"url", "headers": [[名, 值], ...], "body"}, ...]`, 全是 POST, 按顺序发; engine_json 不对返回 `[]`
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_requests(engine_json: *const c_char, text: *const c_char, from: *const c_char) -> *mut c_char {
+    let reqs = match serde_json::from_str::<Engine>(unsafe { arg(engine_json) }) {
+        Ok(e) => crate::requests(&e, unsafe { arg(text) }, lang(unsafe { arg(from) })),
+        Err(_) => Vec::new(),
+    };
+    ret(serde_json::to_string(&reqs).unwrap_or_else(|_| "[]".to_string()))
+}
+
+/// 解析一个响应。返回 `{"text", "dict"}`, 出错返回 `{"error": "给用户看的原因"}`
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_parse(kind: *const c_char, status: i32, body: *const c_char) -> *mut c_char {
+    let out = match serde_json::from_value::<Kind>(serde_json::Value::from(unsafe { arg(kind) })) {
+        Ok(k) => match crate::parse(k, status.clamp(0, u16::MAX as i32) as u16, unsafe { arg(body) }) {
+            Ok(t) => serde_json::to_string(&t).unwrap_or_default(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        },
+        Err(_) => serde_json::json!({ "error": "unknown engine kind" }).to_string(),
+    };
+    ret(out)
+}
+
+/// OCR 的多行结果合并成段落
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_merge_lines(text: *const c_char) -> *mut c_char {
+    ret(crate::merge_lines(unsafe { arg(text) }))
+}
+
+/// 还回上面几个函数返回的字符串
+///
+/// # Safety
+/// s 是空指针, 或者是上面几个函数返回、还没还过的那个指针 (每个只能还一次)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(unsafe { CString::from_raw(s) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(f: impl FnOnce() -> *mut c_char) -> String {
+        let p = f();
+        let s = unsafe { arg(p) }.to_string();
+        unsafe { obtrans_free(p) };
+        s
+    }
+
+    #[test]
+    fn round_trip_through_c_strings() {
+        let c = |s: &str| CString::new(s).unwrap();
+        assert_eq!(call(|| unsafe { obtrans_detect(c("你好").as_ptr()) }), "zh");
+        let reqs = call(|| unsafe { obtrans_requests(c(r#"{"kind":"google"}"#).as_ptr(), c("hi").as_ptr(), c("en").as_ptr()) });
+        let v: serde_json::Value = serde_json::from_str(&reqs).unwrap();
+        assert_eq!(v[0]["body"], "q=hi");
+        assert_eq!(v[0]["headers"][0][0], "Content-Type");
+        assert_eq!(call(|| unsafe { obtrans_requests(c("nonsense").as_ptr(), c("hi").as_ptr(), c("en").as_ptr()) }), "[]");
+        let parsed = call(|| unsafe { obtrans_parse(c("openai").as_ptr(), 200, c(r#"{"choices":[{"message":{"content":"你好"}}]}"#).as_ptr()) });
+        assert_eq!(parsed, r#"{"text":"你好","dict":""}"#);
+        assert!(call(|| unsafe { obtrans_parse(c("openai").as_ptr(), 500, std::ptr::null()) }).contains("error"));
+    }
+}

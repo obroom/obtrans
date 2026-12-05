@@ -1,0 +1,16 @@
+[package]
+name = "obtrans-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ObTrans 的翻译逻辑: 纯计算, 不联网不碰界面, Windows 和 Mac 共用"
+publish = false
+
+[lib]
+# staticlib 给 Mac 的 Swift 壳链接 (见 src/ffi.rs 和 mac/)
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
