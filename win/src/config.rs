@@ -28,6 +28,8 @@ pub struct Config {
     pub split: f32,
     /// 翻译方向: "auto" = 自动判断, "en" = 英译中, "zh" = 中译英 (存的是原文的语言)
     pub direction: String,
+    /// 翻译窗口里原文、译文两个框的字号 (磅); 界面上的按钮、菜单不跟着变
+    pub font_size: u32,
 }
 
 /// 一个 AI 服务。不分厂家, 只分接口格式: DeepSeek / OpenAI / 本机的模型都是 OpenAI 兼容, Claude 是 Anthropic
@@ -55,9 +57,13 @@ impl Default for Config {
             window: [0; 4],
             split: 0.4,
             direction: "auto".into(),
+            font_size: 12,
         }
     }
 }
+
+/// 设置里能选的字号 (磅)
+pub const FONT_SIZES: [u32; 9] = [10, 11, 12, 13, 14, 16, 18, 20, 24];
 
 /// 「添加服务」的预设: (名称, 接口格式, 地址, 模型)。只是帮着先填好, 加完什么都能改
 pub const PRESETS: [(&str, Kind, &str, &str); 4] = [

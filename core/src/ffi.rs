@@ -63,6 +63,46 @@ pub unsafe extern "C" fn obtrans_parse(kind: *const c_char, status: i32, body: *
     ret(out)
 }
 
+/// 屏幕翻译的请求 (一行进一行出, 一律译成中文), 返回同 [`obtrans_requests`]
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_line_requests(engine_json: *const c_char, text: *const c_char) -> *mut c_char {
+    let reqs = match serde_json::from_str::<Engine>(unsafe { arg(engine_json) }) {
+        Ok(e) => crate::line_requests(&e, unsafe { arg(text) }),
+        Err(_) => Vec::new(),
+    };
+    ret(serde_json::to_string(&reqs).unwrap_or_else(|_| "[]".to_string()))
+}
+
+/// OCR 的行按位置归成段。lines_json = `[{"text", "x", "y", "w", "h"}, ...]` (像素, 左上角原点);
+/// 返回 `[{"text", "x", "y", "w", "h", "line_h", "lines"}, ...]`, lines_json 不对返回 `[]`
+///
+/// # Safety
+/// 同 [`obtrans_detect`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obtrans_blocks(lines_json: *const c_char) -> *mut c_char {
+    #[derive(serde::Deserialize)]
+    struct L {
+        text: String,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    }
+    let lines: Vec<crate::OcrLine> = serde_json::from_str::<Vec<L>>(unsafe { arg(lines_json) })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| crate::OcrLine { text: l.text, x: l.x, y: l.y, w: l.w, h: l.h })
+        .collect();
+    let out: Vec<serde_json::Value> = crate::blocks(&lines)
+        .into_iter()
+        .map(|b| serde_json::json!({ "text": b.text, "x": b.x, "y": b.y, "w": b.w, "h": b.h, "line_h": b.line_h, "lines": b.lines }))
+        .collect();
+    ret(serde_json::Value::from(out).to_string())
+}
+
 /// OCR 的多行结果合并成段落
 ///
 /// # Safety
@@ -124,5 +164,11 @@ mod tests {
         let parsed = call(|| unsafe { obtrans_parse(c("openai").as_ptr(), 200, c(r#"{"choices":[{"message":{"content":"你好"}}]}"#).as_ptr()) });
         assert_eq!(parsed, r#"{"text":"你好","dict":""}"#);
         assert!(call(|| unsafe { obtrans_parse(c("openai").as_ptr(), 500, std::ptr::null()) }).contains("error"));
+        let lr = call(|| unsafe { obtrans_line_requests(c(r#"{"kind":"google"}"#).as_ptr(), c("a\nb").as_ptr()) });
+        assert!(lr.contains("sl=auto&tl=zh-CN"), "{lr}");
+        let lines = r#"[{"text":"File","x":0,"y":0,"w":40,"h":20},{"text":"Edit","x":0,"y":30,"w":40,"h":20}]"#;
+        let b: serde_json::Value = serde_json::from_str(&call(|| unsafe { obtrans_blocks(c(lines).as_ptr()) })).unwrap();
+        assert_eq!((b[0]["text"].as_str(), b[1]["y"].as_f64(), b[1]["lines"].as_u64()), (Some("File"), Some(30.0), Some(1)));
+        assert_eq!(call(|| unsafe { obtrans_blocks(c("nonsense").as_ptr()) }), "[]");
     }
 }

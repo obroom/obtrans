@@ -16,33 +16,27 @@ lipo -create \
     ../target/x86_64-apple-darwin/release/libobtrans_core.a \
     -output lib/libobtrans_core.a
 
-# 2. Swift 的界面, 链接上面的库。两种芯片分开编再合 (一条命令编两种要完整的 Xcode, 这样只要命令行工具)
+# 2. Swift 的界面, 链接上面的库。两种芯片分开编再合 (一条命令编两种要完整的 Xcode, 这样只要命令行工具)。
+#    编完一种马上拷走: 新版 SwiftPM 两种芯片的产物放在同一个目录, 后编的会盖掉先编的
+BIN="$(mktemp -d)"
 for a in arm64 x86_64; do
     swift build -c release --arch "$a"
+    cp "$(swift build -c release --arch "$a" --show-bin-path)/ObTrans" "$BIN/ObTrans-$a"
 done
 
 # 3. 装成 .app
 APP=dist/ObTrans.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create \
-    "$(swift build -c release --arch arm64 --show-bin-path)/ObTrans" \
-    "$(swift build -c release --arch x86_64 --show-bin-path)/ObTrans" \
-    -output "$APP/Contents/MacOS/ObTrans"
+lipo -create "$BIN/ObTrans-arm64" "$BIN/ObTrans-x86_64" -output "$APP/Contents/MacOS/ObTrans"
 cp Info.plist "$APP/Contents/Info.plist"
 # 版本号只在根目录的 Cargo.toml 里写一处 ([workspace.package] version), 这里抄进去
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -n 1)
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 
-# 图标: 跟 Windows 版同一张图 (win/assets/make-icon.ps1 画的), 缩成各个尺寸
-ICONSET="$(mktemp -d)/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-    sips -z "$s" "$s" ../win/assets/obtrans-icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-    d=$((s * 2))
-    sips -z "$d" "$d" ../win/assets/obtrans-icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# 图标: 设计给的成品 (Obroom 图标套装 S4-C1), 小尺寸是单独调过的, 不要从大图缩。
+# 菜单栏图标是单色模板图 (18 / 36 px), 随系统深浅色染色
+cp AppIcon.icns MenuIcon.png MenuIcon@2x.png "$APP/Contents/Resources/"
 
 # 4. 本机签名 (没有开发者证书也能在自己电脑上跑; 要发给别人得换成正式证书并公证)
 codesign --force --sign - "$APP"

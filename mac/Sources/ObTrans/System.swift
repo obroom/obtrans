@@ -1,4 +1,5 @@
 // 跟系统打交道的三样: 全局快捷键 (Carbon)、截图 OCR (系统截图 + Vision)、朗读 (AVSpeechSynthesizer)。
+// 划词翻译在 Selection.swift, 屏幕翻译在 InPlace.swift。
 // 全是系统自带的, 不用下载任何东西。
 
 import AVFoundation
@@ -80,19 +81,31 @@ enum OCR {
     /// 按 Esc 取消时 screencapture 不产生文件 → nil
     private static func recognize(_ path: String) -> Result<String, TransError>? {
         guard let image = NSImage(contentsOfFile: path), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        // Vision 给的是一行一行的 (从上到下), 段落里的折行交给 core 接回去
+        return lines(cg, languages: ["zh-Hans", "en-US"]).map { Core.mergeLines($0.map(\.text).joined(separator: "\n")) }
+    }
+
+    /// 认出图里的各行和位置 (像素, 左上角原点)。阻塞, 在后台调。
+    /// languages 排在前面的优先: 屏幕翻译什么语言都可能遇到, 多给几种
+    static func lines(_ cg: CGImage, languages: [String] = ["zh-Hans", "en-US", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES", "ru-RU"]) -> Result<[OcrLine], TransError> {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.recognitionLanguages = languages
         request.usesLanguageCorrection = true
         do {
             try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
         } catch {
             return .failure(TransError(message: "文字识别失败: \(error.localizedDescription)"))
         }
-        // Vision 给的是一行一行的 (从上到下), 段落里的折行交给 core 接回去
-        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let (w, h) = (Double(cg.width), Double(cg.height))
+        // boundingBox 是 0~1 的比例, 原点在左下角
+        let lines = (request.results ?? []).compactMap { o -> OcrLine? in
+            guard let t = o.topCandidates(1).first?.string else { return nil }
+            let b = o.boundingBox
+            return OcrLine(text: t, x: b.minX * w, y: (1 - b.maxY) * h, w: b.width * w, h: b.height * h)
+        }
         if lines.isEmpty { return .failure(TransError(message: "没有识别到文字")) }
-        return .success(Core.mergeLines(lines.joined(separator: "\n")))
+        return .success(lines)
     }
 }
 

@@ -1,6 +1,6 @@
 // 翻译窗口: 一个浮在最上面的小面板。
 //
-//   [ 原文                                  ]
+//   [ 原文                                 ✕]
 //   [读][截图]         [英 → 中][引擎 ▾][翻译]
 //   [ 译文                                  ]
 //   [读][复制]                         [设置]
@@ -9,9 +9,14 @@
 
 import AppKit
 
+/// 复制按钮点了以后显示成勾多久 (秒), 再变回复制图标。所有复制按钮都用它 (B哥 2026-12-20 定 1 秒, ob 系列统一)
+let copiedFor: TimeInterval = 1
+
 final class PopupController: NSObject, NSTextViewDelegate {
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     private let inputScroll = NSTextView.scrollableTextView()
+    /// 原文框 + 右上角的 ✕
+    private let inputBox = NSView()
     private let outputScroll = NSTextView.scrollableTextView()
     private var input: NSTextView { inputScroll.documentView as! NSTextView }
     private var output: NSTextView { outputScroll.documentView as! NSTextView }
@@ -19,6 +24,10 @@ final class PopupController: NSObject, NSTextViewDelegate {
     private let dirPopup = NSPopUpButton()
     private let enginePopup = NSPopUpButton()
     private var copyButton: NSButton!
+    /// 原文框里右上角的 ✕: 有字才出, 点了清空原文和译文
+    private var clearButton: NSButton!
+    /// 第几次点复制: 连点几下以最后一下为准重新计时
+    private var copyTick = 0
     private let openSettings: () -> Void
 
     /// 引擎下拉里各项的 id, 顺序同下拉
@@ -33,6 +42,11 @@ final class PopupController: NSObject, NSTextViewDelegate {
     private var result = ""
     /// 第几次翻译: 晚回来的旧结果对不上号就扔掉
     private var seq = 0
+    /// 第几次取选区, 和是不是还在等它 (超时之后才回来的不要)
+    private var grabSeq = 0
+    private var grabbing = false
+    /// 这次启动里提示过要「辅助功能」权限了 (不每按一次都说)
+    private var hintedPermission = false
 
     init(openSettings: @escaping () -> Void) {
         self.openSettings = openSettings
@@ -62,7 +76,6 @@ final class PopupController: NSObject, NSTextViewDelegate {
             let tv = scroll.documentView as! NSTextView
             tv.isEditable = editable
             tv.isRichText = false
-            tv.font = .systemFont(ofSize: 14)
             tv.textContainerInset = NSSize(width: 4, height: 6)
             tv.isAutomaticQuoteSubstitutionEnabled = false
             tv.isAutomaticDashSubstitutionEnabled = false
@@ -82,13 +95,27 @@ final class PopupController: NSObject, NSTextViewDelegate {
         let go = NSButton(title: "翻译", target: self, action: #selector(translate))
         go.bezelStyle = .rounded
         copyButton = icon("doc.on.doc", "复制译文", #selector(copyResult))
+        clearButton = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "清空") ?? NSImage(), target: self, action: #selector(clearAll))
+        clearButton.isBordered = false
+        clearButton.contentTintColor = .tertiaryLabelColor
+        clearButton.toolTip = "清空"
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+        // ✕ 和原文框一起放进一个容器, 盖在框的右上角 (不在文字里, 不跟着滚); 框的右边让出一条, 长文字不钻到它底下
+        inputScroll.translatesAutoresizingMaskIntoConstraints = false
+        inputBox.addSubview(inputScroll)
+        inputBox.addSubview(clearButton)
+        inputScroll.automaticallyAdjustsContentInsets = false
+        inputScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 22)
+        inputScroll.backgroundColor = .textBackgroundColor
+        applyFont()
+        updateClear()
 
         func spacer() -> NSView {
             let v = NSView()
             v.setContentHuggingPriority(NSLayoutConstraint.Priority(rawValue: 1), for: .horizontal) // 谁都比它更不愿意被拉宽: 多出来的宽度全给它
             return v
         }
-        let bar1 = NSStackView(views: [icon("speaker.wave.2", "朗读原文", #selector(speakInput)), icon("camera.viewfinder", "截图翻译", #selector(captureAndTranslate)), icon("xmark.circle", "清空", #selector(clearAll)), spacer(), dirPopup, enginePopup, go])
+        let bar1 = NSStackView(views: [icon("speaker.wave.2", "朗读原文", #selector(speakInput)), icon("camera.viewfinder", "截图翻译", #selector(captureAndTranslate)), spacer(), dirPopup, enginePopup, go])
         let bar2 = NSStackView(views: [icon("speaker.wave.2", "朗读译文", #selector(speakOutput)), copyButton, spacer(), icon("gearshape", "设置", #selector(showSettings))])
         // 上半截是原文框, 下半截是 按钮行 + 译文 + 按钮行; 中间是能上下拖的分隔条
         let lower = NSStackView(views: [bar1, outputScroll, bar2])
@@ -99,7 +126,7 @@ final class PopupController: NSObject, NSTextViewDelegate {
         let split = NSSplitView()
         split.isVertical = false // 上下分
         split.dividerStyle = .thin
-        split.addArrangedSubview(inputScroll)
+        split.addArrangedSubview(inputBox)
         split.addArrangedSubview(lower)
         split.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
@@ -114,6 +141,15 @@ final class PopupController: NSObject, NSTextViewDelegate {
             bar1.widthAnchor.constraint(equalTo: lower.widthAnchor),
             outputScroll.widthAnchor.constraint(equalTo: lower.widthAnchor),
             bar2.widthAnchor.constraint(equalTo: lower.widthAnchor),
+            // ✕ 比框小一圈, 离边框留空
+            inputScroll.topAnchor.constraint(equalTo: inputBox.topAnchor),
+            inputScroll.bottomAnchor.constraint(equalTo: inputBox.bottomAnchor),
+            inputScroll.leadingAnchor.constraint(equalTo: inputBox.leadingAnchor),
+            inputScroll.trailingAnchor.constraint(equalTo: inputBox.trailingAnchor),
+            clearButton.topAnchor.constraint(equalTo: inputScroll.topAnchor, constant: 5),
+            clearButton.trailingAnchor.constraint(equalTo: inputScroll.trailingAnchor, constant: -5),
+            clearButton.widthAnchor.constraint(equalToConstant: 16),
+            clearButton.heightAnchor.constraint(equalToConstant: 16),
             // 拖的时候每个框至少留三行字左右
             inputScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
             outputScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
@@ -129,6 +165,21 @@ final class PopupController: NSObject, NSTextViewDelegate {
             content.layoutSubtreeIfNeeded()
             split.setPosition(split.bounds.height * 0.4, ofDividerAt: 0)
         }
+    }
+
+    /// 两个框的字号 (设置里调) 和原文框空着时的灰色提示字
+    func applyFont() {
+        let font = NSFont.systemFont(ofSize: CGFloat(Config.fontSize))
+        input.font = font
+        output.font = font
+        // NSTextView 没有公开的提示字接口, 这个属性系统自己的控件也在用
+        input.setValue(NSAttributedString(string: "输入要翻译的文字，按 Enter 翻译（Shift+Enter 换行）", attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor]), forKey: "placeholderAttributedString")
+        input.needsDisplay = true
+    }
+
+    /// 原文框有字才出 ✕
+    private func updateClear() {
+        clearButton.isHidden = input.string.isEmpty
     }
 
     /// 引擎下拉按配置重填 (Google + 设置里加过的服务)
@@ -155,9 +206,60 @@ final class PopupController: NSObject, NSTextViewDelegate {
         panel.orderOut(nil)
     }
 
-    /// 快捷键: 已经在最前面就收起, 否则亮出来
-    func toggle() {
-        if panel.isVisible && panel.isKeyWindow { hide() } else { show() }
+    /// 翻译快捷键: 窗口在最前面就收起; 否则先把前台程序里选中的文字取过来 (划词翻译), 再弹窗口。
+    /// 取选区在后台 (问 AX / 等用户松开按键 / 等剪贴板, 都会等), 取完回主线程
+    func hotkeyPressed() {
+        if panel.isVisible && panel.isKeyWindow { return hide() }
+        // 前台是我们自己 (设置窗口): 没有别的程序的选区可取
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() else { return show() }
+        grabSeq += 1
+        grabbing = true
+        let mine = grabSeq
+        let recent = ClipboardWatch.takeRecent(by: front.processIdentifier)
+        // 保底: 某个程序卡住了 AX 查询, 也别让用户干等
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.onSelection(mine, .nothing) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let got = Selection.grab(recentCopy: recent)
+            DispatchQueue.main.async { self?.onSelection(mine, got) }
+        }
+    }
+
+    /// 取选区有结果了 (或等太久了)。有选中的文字就放进原文框直接翻, 没有就照常弹窗口
+    private func onSelection(_ n: Int, _ got: Selection.Grabbed) {
+        guard grabbing, n == grabSeq else { return } // 过期的结果
+        grabbing = false
+        switch got {
+        case .text(let t):
+            openText(t)
+        case .nothing:
+            show()
+        case .noPermission:
+            show()
+            // 取不到的原因说清楚 (不然用户只看到「选了没反应」); 写在译文框里, 不弹对话框打断
+            guard !hintedPermission else { return }
+            hintedPermission = true
+            _ = Selection.trusted(prompt: true)
+            seq += 1 // 作废还在路上的翻译, 免得它盖掉这条提示
+            result = ""
+            output.string = "提示：划词翻译要「辅助功能」权限，才读得到别的程序里选中的文字。\n请在「系统设置 → 隐私与安全性 → 辅助功能」里打开 ObTrans。没有这个权限也能用，只是按快捷键时不会带入选中的文字。"
+        }
+    }
+
+    /// 把一段文字放进原文框, 亮出窗口, 直接翻 (划词、截图翻译的结果)
+    func openText(_ text: String) {
+        input.string = text
+        updateClear()
+        show(selectAll: false) // 这回是来看的, 不要全选的那片蓝
+        input.setSelectedRange(NSRange(location: (input.string as NSString).length, length: 0))
+        translate()
+    }
+
+    /// 截图 / 屏幕翻译没成 (没认出字 / 翻译出错): 亮出窗口, 原因写在译文框里
+    func ocrFailed(_ message: String) {
+        seq += 1 // 作废还在路上的翻译, 免得它盖掉这条提示
+        result = ""
+        show()
+        output.string = "⚠ " + message
     }
 
     // ───────────── 翻译 ─────────────
@@ -201,6 +303,7 @@ final class PopupController: NSObject, NSTextViewDelegate {
     /// 清空原文和译文, 还在路上的翻译作废
     @objc private func clearAll() {
         input.string = "" // 代码改的不会触发 textDidChange, 下面自己收拾
+        updateClear()
         clearResult()
         updateAutoTitle()
         panel.makeFirstResponder(input)
@@ -234,10 +337,13 @@ final class PopupController: NSObject, NSTextViewDelegate {
     @objc private func copyResult() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(output.string, forType: .string)
-        // 按钮变成勾, 一秒后变回来
+        // 按钮变成勾, copiedFor 后变回来 (连点以最后一下为准: 计数对不上的回调不复原)
+        copyTick += 1
+        let tick = copyTick
         copyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "已复制")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "复制译文")
+        DispatchQueue.main.asyncAfter(deadline: .now() + copiedFor) { [weak self] in
+            guard let self, self.copyTick == tick else { return }
+            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "复制译文")
         }
     }
 
@@ -255,14 +361,29 @@ final class PopupController: NSObject, NSTextViewDelegate {
             switch r {
             case nil:
                 if wasVisible { self.show() } // 取消了: 原来开着就亮回来
-            case .success(let text):
-                self.input.string = text
-                self.show(selectAll: false)
-                self.translate()
-            case .failure(let e):
-                self.seq += 1 // 作废还在路上的翻译, 免得它盖掉这条提示
-                self.show()
-                self.output.string = "⚠ " + e.message
+            case .success(let text): self.openText(text)
+            case .failure(let e): self.ocrFailed(e.message)
+            }
+        }
+    }
+
+    /// 屏幕翻译: 框一块, 译文直接盖在屏幕上原文的位置 (InPlace.swift)。
+    /// 先把自己藏起来、上一张译文关掉 (不然会被截进去), 等它们从屏幕上消失再冻结画面
+    func screenTranslate() {
+        let wasVisible = panel.isVisible
+        hide()
+        let hadPin = InPlace.close()
+        DispatchQueue.main.asyncAfter(deadline: .now() + (wasVisible || hadPin ? 0.2 : 0)) { [weak self] in
+            ScreenSelect.start { r in
+                guard let self else { return }
+                switch r {
+                case nil:
+                    if wasVisible { self.show() } // 取消了: 原来开着就亮回来
+                case .success(let picked):
+                    InPlace.show(picked, failed: { [weak self] in self?.ocrFailed($0) }, openText: { [weak self] in self?.openText($0) })
+                case .failure(let e):
+                    self.ocrFailed(e.message)
+                }
             }
         }
     }
@@ -288,6 +409,7 @@ final class PopupController: NSObject, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         guard (notification.object as? NSTextView) === input else { return }
         updateAutoTitle()
+        updateClear()
         // 原文删光了: 译文跟着清
         if input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { clearResult() }
     }

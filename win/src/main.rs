@@ -12,6 +12,9 @@ mod selection;
 mod settings;
 mod tts;
 
+/// 复制按钮点了以后显示成勾多久 (毫秒), 再变回复制图标。所有复制按钮都用它 (B哥 2026-12-20 定 1 秒, ob 系列统一)
+const COPIED_MS: u32 = 1_000;
+
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};

@@ -1,4 +1,5 @@
-// 设置窗口 (SwiftUI), 三页: 常规 (快捷键、开机启动) / 翻译引擎 / 关于。改了马上存。
+// 设置窗口 (SwiftUI), 三页: 常规 (快捷键、字号、开机启动) / 翻译引擎 / 关于。改了马上存。
+// 三页都是系统设置那样的分组卡片 (.grouped), 每行左边是名字和一句灰色说明, 右边是控件 (同 Windows 版的卡片)。
 // 翻译引擎页跟 Windows 版一样: Google 内置, 下面是自己加的 AI 服务, 只分接口格式不分厂家。
 
 import AppKit
@@ -12,71 +13,179 @@ struct SettingsView: View {
             EnginesTab().tabItem { Text("翻译引擎") }
             AboutTab().tabItem { Text("关于") }
         }
-        .padding(16)
-        .frame(width: 640, height: 400)
+        .frame(width: 660, height: 500)
     }
 }
 
 private func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+/// 一行: 左边名字 + 灰色说明, 右边控件
+private struct Row<Control: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        LabeledContent {
+            control
+        } label: {
+            Text(title)
+            Text(detail)
+        }
+    }
+}
+
 private struct GeneralTab: View {
     @State private var autostart = SMAppService.mainApp.status == .enabled
+    @State private var fontSize = Config.fontSize
 
     var body: some View {
         Form {
-            LabeledContent("翻译窗口") { HotkeyRecorder(which: "hotkey").frame(width: 210, height: 28) }
-            LabeledContent("截图翻译") { HotkeyRecorder(which: "ocrHotkey").frame(width: 210, height: 28) }
-            Toggle("开机启动", isOn: $autostart)
-                .onChange(of: autostart) { on in
-                    do {
-                        if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                    } catch {
-                        // 没设成 (比如 app 不在「应用程序」里): 开关拨回系统的实际状态
-                        autostart = SMAppService.mainApp.status == .enabled
+            Section("快捷键") {
+                Row(title: "翻译窗口", detail: "弹出翻译窗口，再按一下收起；选中了文字就带进来翻译") { recorder("hotkey") }
+                Row(title: "截图翻译", detail: "框选屏幕上的文字，识别后放进翻译窗口翻译") { recorder("ocrHotkey") }
+                Row(title: "屏幕翻译", detail: "框选屏幕上的文字，译成中文直接显示在原处") { recorder("screenHotkey") }
+            }
+            Section("翻译窗口") {
+                Row(title: "字号", detail: "原文和译文两个框里的字") {
+                    Picker("", selection: $fontSize) {
+                        ForEach(Config.fontSizes, id: \.self) { Text("\($0) 点").tag($0) }
                     }
+                    .labelsHidden()
+                    .fixedSize()
                 }
+            }
+            Section("系统") {
+                Row(title: "开机启动", detail: "登录后在菜单栏里待命") {
+                    Toggle("", isOn: $autostart).labelsHidden().toggleStyle(.switch)
+                }
+            }
         }
-        .padding(12)
+        .formStyle(.grouped)
+        .onChange(of: fontSize) { Config.fontSize = $0 }
+        .onChange(of: autostart) { on in
+            do {
+                if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                // 没设成 (比如 app 不在「应用程序」里): 开关拨回系统的实际状态
+                autostart = SMAppService.mainApp.status == .enabled
+            }
+        }
+    }
+
+    private func recorder(_ which: String) -> some View {
+        HotkeyRecorder(which: which).frame(width: 170, height: 24)
+    }
+}
+
+// ───────────── 单行输入框 ─────────────
+
+/// 单行输入框, 框里右边一个 ✕ (ob 系列的输入框都有): 有字才出, 点了清空, 焦点留在框里; Esc 也清空。
+/// secure = 密码框 (API Key)
+private struct ClearField: View {
+    let prompt: String
+    @Binding var text: String
+    var secure = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField("", text: $text, prompt: Text(prompt))
+            } else {
+                TextField("", text: $text, prompt: Text(prompt))
+            }
+        }
+        .labelsHidden()
+        .textFieldStyle(.plain)
+        .multilineTextAlignment(.leading) // 分组表单默认把字靠右
+        .focused($focused)
+        .onExitCommand { text = "" }
+        // 边框自己画: 右边给 ✕ 留出地方, 字不钻到它底下
+        .padding(.leading, 7)
+        .padding(.trailing, 24)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 2 : 1))
+        .overlay(alignment: .trailing) {
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("清空")
+                .padding(.trailing, 6)
+            }
+        }
     }
 }
 
 // ───────────── 翻译引擎 ─────────────
 
-/// 左边服务列表 (底下 ＋ / −), 右边编辑选中的那个: macOS 自己「账户」类设置的样子
+/// 左边服务列表 (底下一条 ＋ / −), 右边编辑选中的那个: macOS 自己「账户」类设置的样子
 private struct EnginesTab: View {
     @State private var services = Config.services
     @State private var selection: String?
     @State private var confirmDelete = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                List(services, selection: $selection) { s in Text(s.name) }
-                    .frame(width: 180)
-                HStack(spacing: 8) {
-                    Menu {
-                        ForEach(Config.presets.indices, id: \.self) { i in
-                            Button(Config.presets[i].name) { add(i) }
-                        }
-                    } label: {
-                        Image(systemName: "plus")
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(spacing: 0) {
+                    List(selection: $selection) {
+                        // Google 一直在, 不能选也不能删 (没 tag 的行选不中)
+                        Label("Google（内置）", systemImage: "globe").foregroundStyle(.secondary)
+                        ForEach(services) { s in Label(s.name, systemImage: "sparkles").tag(s.id) }
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    Button { confirmDelete = true } label: { Image(systemName: "minus") }
-                        .buttonStyle(.borderless)
-                        .disabled(selection == nil)
+                    .listStyle(.bordered(alternatesRowBackgrounds: false))
+                    // 底下的 ＋ / −, 跟列表连成一块 (系统设置里的列表都这样)
+                    HStack(spacing: 0) {
+                        Menu {
+                            ForEach(Config.presets.indices, id: \.self) { i in
+                                Button(Config.presets[i].name) { add(i) }
+                            }
+                        } label: {
+                            Image(systemName: "plus").frame(width: 24, height: 20)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("添加服务")
+                        Divider().frame(height: 14)
+                        Button { confirmDelete = true } label: { Image(systemName: "minus").frame(width: 24, height: 20) }
+                            .buttonStyle(.borderless)
+                            .disabled(selection == nil)
+                            .help("删除服务")
+                        Spacer()
+                    }
+                    .padding(4)
+                    .background(.quaternary.opacity(0.5))
                 }
-                Text("Google 内置，一直可用").font(.footnote).foregroundStyle(.secondary)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             }
-            if let i = services.firstIndex(where: { $0.id == selection }) {
-                // .id: 换了选中的服务, 表单 (连同里面的 Key) 重新建
-                ServiceForm(service: $services[i]).id(services[i].id)
-            } else {
-                Text(services.isEmpty ? "点左下角的 ＋，添加 DeepSeek、OpenAI、Claude，或者任何 OpenAI 兼容的服务。" : "选左边的一个服务来编辑。")
-                    .foregroundStyle(.secondary)
+            .frame(width: 200)
+            .padding([.leading, .vertical], 20)
+
+            Group {
+                if let i = services.firstIndex(where: { $0.id == selection }) {
+                    // .id: 换了选中的服务, 表单 (连同里面的 Key) 重新建
+                    ServiceForm(service: $services[i]).id(services[i].id)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "sparkles").font(.system(size: 32)).foregroundStyle(.tertiary)
+                        Text(services.isEmpty ? "点左下角的 ＋，添加 DeepSeek、OpenAI、Claude，\n或者任何 OpenAI 兼容的服务。" : "选左边的一个服务来编辑。")
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                        Text("加好的服务会出现在翻译窗口的引擎下拉里。").font(.footnote).foregroundStyle(.tertiary)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: services) { Config.services = $0 }
         .confirmationDialog("删除这个服务？", isPresented: $confirmDelete) {
@@ -93,7 +202,7 @@ private struct EnginesTab: View {
 
     private func remove() {
         guard let id = selection else { return }
-        Keychain.set(id, "")
+        Config.setKey(id, "")
         selection = nil
         services.removeAll { $0.id == id }
     }
@@ -107,21 +216,34 @@ private struct ServiceForm: View {
 
     var body: some View {
         Form {
-            TextField("名称", text: $service.name)
-            Picker("接口格式", selection: $service.kind) {
-                Text("OpenAI 兼容").tag("openai")
-                Text("Anthropic").tag("anthropic")
+            Section {
+                LabeledContent("名称") { ClearField(prompt: "显示在引擎下拉里的名字", text: $service.name).frame(width: 240) }
+                LabeledContent("接口格式") {
+                    Picker("", selection: $service.kind) {
+                        Text("OpenAI 兼容").tag("openai")
+                        Text("Anthropic").tag("anthropic")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                LabeledContent("接口地址") { ClearField(prompt: "https://…", text: $service.base_url).frame(width: 240) }
+                LabeledContent("API Key") { ClearField(prompt: "保存在本机的设置里", text: $key, secure: true).frame(width: 240) }
+                LabeledContent("模型") { ClearField(prompt: "以服务商文档里的名字为准", text: $service.model).frame(width: 240) }
+            } footer: {
+                Text("DeepSeek、OpenAI、本机的模型 (Ollama 等) 都选「OpenAI 兼容」，Claude 选「Anthropic」。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            TextField("接口地址", text: $service.base_url, prompt: Text("https://…"))
-            SecureField("API Key", text: $key, prompt: Text("存在系统钥匙串里"))
-            TextField("模型", text: $service.model, prompt: Text("以服务商文档里的名字为准"))
-            HStack {
-                Button(testing ? "测试中…" : "测试") { test() }.disabled(testing)
-                Text(testResult).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            Section {
+                HStack(spacing: 10) {
+                    Button(testing ? "测试中…" : "测试") { test() }.disabled(testing)
+                    Text(testResult).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2)
+                    Spacer()
+                }
             }
-            Text("DeepSeek、OpenAI、本机的模型 (Ollama 等) 都选「OpenAI 兼容」，Claude 选「Anthropic」。")
-                .font(.footnote).foregroundStyle(.secondary)
         }
+        .formStyle(.grouped)
         .onAppear { key = Config.key(service.id) }
         // 每改一下就存: 不依赖「窗口关闭」这类不一定来的时机
         .onChange(of: key) { Config.setKey(service.id, trimmed($0)) }
@@ -157,7 +279,7 @@ private let siblings = [
 
 private struct AboutTab: View {
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    @State private var status = "中英互译 · 截图翻译 · 朗读"
+    @State private var status = "中英互译 · 划词翻译 · 截图翻译 · 屏幕翻译 · 朗读"
     @State private var checking = false
     @State private var newer = false
 
@@ -248,6 +370,8 @@ final class HotkeyField: NSStackView {
         spacing = 4
         addArrangedSubview(recorder)
         addArrangedSubview(clear)
+        // 定宽: 几个快捷键框上下对齐, 不随名字长短变
+        recorder.widthAnchor.constraint(equalToConstant: 150).isActive = true
         refresh()
         // 清除 / 录完都会发「配置改了」: 框里的字和 ✕ 跟着变
         observer = NotificationCenter.default.addObserver(forName: Config.changed, object: nil, queue: .main) { [weak self] _ in self?.refresh() }

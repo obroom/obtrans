@@ -530,7 +530,7 @@ fn copy_translation(hwnd: HWND) {
     crate::selection::copy_text(&t);
     with(|v| v.copied = true);
     unsafe {
-        SetTimer(Some(hwnd), TIMER_COPIED, 1000, None);
+        SetTimer(Some(hwnd), TIMER_COPIED, crate::COPIED_MS, None);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }

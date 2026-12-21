@@ -1,4 +1,4 @@
-// ObTrans 的 Mac 版入口: 常驻菜单栏 (不占程序坞), 快捷键弹出翻译窗口。
+// ObTrans 的 Mac 版入口: 常驻菜单栏 (不占程序坞), 快捷键弹出翻译窗口 (带上选中的文字)、截图翻译、屏幕翻译。
 
 import AppKit
 import SwiftUI
@@ -7,19 +7,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popup: PopupController!
     private var settingsWindow: NSWindow?
+    /// 设置是从翻译窗口的齿轮点开的 (翻译窗口为此收起了): 设置关掉后把它亮回来
+    private var reshowPopup = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        popup = PopupController(openSettings: { [weak self] in self?.openSettings() })
+        NSApp.mainMenu = editMenu()
+        Config.migrateKeychain()
+        popup = PopupController(openSettings: { [weak self] in
+            self?.reshowPopup = true
+            self?.openSettings()
+        })
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "translate", accessibilityDescription: "ObTrans") ?? NSImage(systemSymbolName: "character.bubble", accessibilityDescription: "ObTrans")
+        // 菜单栏图标: .app 里的模板图 (MenuIcon.png / @2x), 系统按深浅色染; 不在 .app 里跑 (没有资源) 就用系统的符号
+        let menuIcon = NSImage(named: "MenuIcon")
+        menuIcon?.isTemplate = true
+        menuIcon?.accessibilityDescription = "ObTrans"
+        statusItem.button?.image = menuIcon ?? NSImage(systemSymbolName: "translate", accessibilityDescription: "ObTrans")
         statusItem.menu = buildMenu()
 
         registerHotkeys()
+        ClipboardWatch.start() // 划词翻译要知道谁刚复制过 (选中即复制的程序)
         NotificationCenter.default.addObserver(forName: Config.changed, object: nil, queue: .main) { [weak self] _ in
             self?.registerHotkeys()
             self?.statusItem.menu = self?.buildMenu() // 菜单上显示着快捷键
             self?.popup.reloadEngines()
+            self?.popup.applyFont()
         }
 
         // 头一回启动把窗口亮出来 (不然只多了个菜单栏图标, 不知道怎么用); 以后都安静地待在菜单栏
@@ -37,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         add("翻译窗口", #selector(showPopup), Config.hotkey("hotkey")?.display)
         add("截图翻译", #selector(captureAndTranslate), Config.hotkey("ocrHotkey")?.display)
+        add("屏幕翻译", #selector(screenTranslate), Config.hotkey("screenHotkey")?.display)
         menu.addItem(.separator())
         add("设置…", #selector(openSettings))
         menu.addItem(.separator())
@@ -44,13 +58,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
+    /// 输入框里的 ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z 是主菜单的「编辑」菜单派下去的: 只在菜单栏的程序没有主菜单, 这些键就全不灵。
+    /// 挂一个 (程序不占菜单栏, 看不见它), 动作发给当前焦点 (target = nil)
+    private func editMenu() -> NSMenu {
+        let edit = NSMenu(title: "编辑")
+        func add(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) {
+            edit.addItem(withTitle: title, action: action, keyEquivalent: key).keyEquivalentModifierMask = mods
+        }
+        add("撤销", Selector(("undo:")), "z")
+        add("重做", Selector(("redo:")), "z", [.command, .shift])
+        edit.addItem(.separator())
+        add("剪切", #selector(NSText.cut(_:)), "x")
+        add("拷贝", #selector(NSText.copy(_:)), "c")
+        add("粘贴", #selector(NSText.paste(_:)), "v")
+        add("全选", #selector(NSText.selectAll(_:)), "a")
+        let main = NSMenu()
+        main.addItem(withTitle: "", action: nil, keyEquivalent: "") // 第一项是程序名那一栏
+        main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+        return main
+    }
+
     private func registerHotkeys() {
-        HotKeys.shared.set(1, key: Config.hotkey("hotkey")) { [weak self] in self?.popup.toggle() }
+        HotKeys.shared.set(1, key: Config.hotkey("hotkey")) { [weak self] in self?.popup.hotkeyPressed() }
         HotKeys.shared.set(2, key: Config.hotkey("ocrHotkey")) { [weak self] in self?.popup.captureAndTranslate() }
+        HotKeys.shared.set(3, key: Config.hotkey("screenHotkey")) { [weak self] in self?.popup.screenTranslate() }
     }
 
     @objc private func showPopup() { popup.show() }
     @objc private func captureAndTranslate() { popup.captureAndTranslate() }
+    @objc private func screenTranslate() { popup.screenTranslate() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func openSettings() {
@@ -61,6 +97,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.isReleasedWhenClosed = false
             w.center()
             settingsWindow = w
+            // 关掉时: 是从翻译窗口点开的就把它亮回来 (原文、译文都还在); 从菜单栏打开的不管
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                guard let self, self.reshowPopup else { return }
+                self.reshowPopup = false
+                self.popup.show(selectAll: false)
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)

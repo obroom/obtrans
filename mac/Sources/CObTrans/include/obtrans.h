@@ -15,6 +15,13 @@ char *obtrans_requests(const char *engine_json, const char *text, const char *fr
 // 解析一个响应: {"text", "dict"}, 出错是 {"error": "给用户看的原因"}
 char *obtrans_parse(const char *kind, int32_t status, const char *body);
 
+// 屏幕翻译的请求 (一行进一行出, 一律译成中文), 返回同 obtrans_requests
+char *obtrans_line_requests(const char *engine_json, const char *text);
+
+// OCR 的行按位置归成段: lines_json = [{"text", "x", "y", "w", "h"}, ...] (像素, 左上角原点)
+// 返回 [{"text", "x", "y", "w", "h", "line_h", "lines"}, ...]; lines_json 不对返回 []
+char *obtrans_blocks(const char *lines_json);
+
 // OCR 的多行结果合并成段落
 char *obtrans_merge_lines(const char *text);
 

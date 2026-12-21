@@ -1,5 +1,5 @@
 // 翻译逻辑的 Swift 这一头: 调 Rust 的 obtrans-core 拼请求 / 解析响应, 请求用 URLSession 发 (自动跟随系统代理)。
-// 另外是配置: 普通项放 UserDefaults, API Key 放钥匙串。
+// 另外是配置: 全放 UserDefaults (API Key 也是, 按服务 id 存在 "keys" 里)。
 
 import CObTrans
 import Foundation
@@ -16,6 +16,20 @@ struct Translation {
     var text: String
     /// 词典释义 (只有 Google 查单词时有)
     var dict: String
+}
+
+/// OCR 认出的一行和它在图里的位置 (像素, 左上角 + 宽高)。字段名跟 Rust 那边对着
+struct OcrLine: Codable {
+    var text: String
+    var x, y, w, h: Double
+}
+
+/// 屏幕上的一段: 位置连着的几行接成的一句话和外框; line_h = 原文的行高, lines = 占了几行
+struct Block: Codable {
+    var text: String
+    var x, y, w, h: Double
+    var line_h: Double
+    var lines: Int
 }
 
 /// 给用户看的出错原因
@@ -82,8 +96,24 @@ enum Core {
     }
 
     private static func translateOnly(_ engine: Engine, _ text: String, from: Lang) async -> Result<Translation, TransError> {
+        await send(engine) { obtrans_requests($0, text, from.rawValue) }
+    }
+
+    /// 屏幕翻译: 一行是一段, 译文也一行对一行, 不管原文是什么语言都译成中文
+    static func translateLines(_ engine: Engine, _ text: String) async -> Result<Translation, TransError> {
+        await send(engine) { obtrans_line_requests($0, text) }
+    }
+
+    /// OCR 的行按位置归成段 (像素, 左上角原点)
+    static func blocks(_ lines: [OcrLine]) -> [Block] {
+        guard let json = try? JSONEncoder().encode(lines) else { return [] }
+        return (try? JSONDecoder().decode([Block].self, from: Data(take(obtrans_blocks(String(decoding: json, as: UTF8.self))).utf8))) ?? []
+    }
+
+    /// make = 用引擎的 JSON 向 core 要请求; 挨个发, 结果接起来
+    private static func send(_ engine: Engine, _ make: (String) -> UnsafeMutablePointer<CChar>?) async -> Result<Translation, TransError> {
         guard let engineJSON = try? JSONEncoder().encode(engine),
-              let reqs = try? JSONDecoder().decode([Req].self, from: Data(take(obtrans_requests(String(decoding: engineJSON, as: UTF8.self), text, from.rawValue)).utf8)),
+              let reqs = try? JSONDecoder().decode([Req].self, from: Data(take(make(String(decoding: engineJSON, as: UTF8.self))).utf8)),
               !reqs.isEmpty
         else { return .failure(TransError(message: "引擎配置不对")) }
 
@@ -118,7 +148,7 @@ enum Core {
 // ───────────── 配置 ─────────────
 
 /// 一个 AI 服务。不分厂家, 只分接口格式: DeepSeek / OpenAI / 本机的模型都是 OpenAI 兼容, Claude 是 Anthropic。
-/// Key 不在这里, 在钥匙串里 (按 id 存)
+/// Key 不在这里, 单独按 id 存 (见 Config.key)
 struct Service: Codable, Identifiable, Equatable {
     var id: String
     var name: String
@@ -151,16 +181,44 @@ enum Config {
         }
     }
 
-    static func key(_ id: String) -> String { Keychain.get(id) }
+    /// 各服务的 API Key: [服务 id: Key], 跟别的设置一样存在 UserDefaults 里 (明文)
+    private static var keys: [String: String] { d.dictionary(forKey: "keys") as? [String: String] ?? [:] }
 
+    static func key(_ id: String) -> String { keys[id] ?? "" }
+
+    /// key 为空 = 删掉
     static func setKey(_ id: String, _ key: String) {
-        Keychain.set(id, key)
+        var all = keys
+        all[id] = key.isEmpty ? nil : key
+        d.set(all, forKey: "keys")
         NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    /// 老版本把 Key 放在系统钥匙串里: 第一次启动时搬过来, 钥匙串里的删掉。只搬一次
+    static func migrateKeychain() {
+        guard !d.bool(forKey: "keysMigrated") else { return }
+        d.set(true, forKey: "keysMigrated")
+        for s in services {
+            let old = Keychain.take(s.id)
+            if !old.isEmpty, key(s.id).isEmpty { setKey(s.id, old) }
+        }
     }
 
     /// 引擎下拉里的 (id, 显示名): Google 一直在最前面, 后面是加过的服务
     static var engines: [(id: String, name: String)] {
         [(id: "google", name: "Google")] + services.map { (id: $0.id, name: $0.name) }
+    }
+
+    /// 设置里能选的字号
+    static let fontSizes = [12, 13, 14, 15, 16, 18, 20, 24, 28]
+
+    /// 翻译窗口里原文、译文两个框的字号; 界面上的按钮、菜单不跟着变
+    static var fontSize: Int {
+        get { d.integer(forKey: "fontSize") > 0 ? d.integer(forKey: "fontSize") : 14 }
+        set {
+            d.set(newValue, forKey: "fontSize")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
     }
 
     static var engineID: String {
@@ -176,11 +234,15 @@ enum Config {
         return Engine(kind: s.kind, base_url: t(s.base_url), key: t(key(s.id)), model: t(s.model))
     }
 
-    /// 快捷键: 键码 + Carbon 的修饰键 + 显示用的名字 (如 "⌃⌥T")。which = "hotkey" | "ocrHotkey"
+    /// 快捷键: 键码 + Carbon 的修饰键 + 显示用的名字 (如 "⌃⌥T")。which = "hotkey" | "ocrHotkey" | "screenHotkey"
     static func hotkey(_ which: String) -> (keyCode: UInt32, modifiers: UInt32, display: String)? {
         if d.object(forKey: "\(which).keyCode") == nil {
-            // 默认: ⌃⌥T 弹窗, ⌃⌥O 截图翻译 (4096 = control, 2048 = option; 17 = T, 31 = O)
-            return which == "hotkey" ? (17, 4096 | 2048, "⌃⌥T") : (31, 4096 | 2048, "⌃⌥O")
+            // 默认: ⌃⌥T 弹窗, ⌃⌥O 截图翻译, ⌃⌥P 屏幕翻译 (4096 = control, 2048 = option; 17 = T, 31 = O, 35 = P)
+            switch which {
+            case "hotkey": return (17, 4096 | 2048, "⌃⌥T")
+            case "ocrHotkey": return (31, 4096 | 2048, "⌃⌥O")
+            default: return (35, 4096 | 2048, "⌃⌥P")
+            }
         }
         let code = d.integer(forKey: "\(which).keyCode")
         if code < 0 { return nil } // 清掉了
@@ -195,23 +257,18 @@ enum Config {
     }
 }
 
-/// API Key 放系统钥匙串, 不进 UserDefaults (那是明文的 plist)
+/// 老版本存 Key 的地方 (系统钥匙串), 只剩搬家用 (Config.migrateKeychain)
 enum Keychain {
     private static let service = "app.obroom.obtrans"
 
-    static func get(_ account: String) -> String {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return "" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    static func set(_ account: String, _ value: String) {
+    /// 取出 account 的 Key 并从钥匙串里删掉; 没有就是空串
+    static func take(_ account: String) -> String {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        var read = q
+        read[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(read as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return "" }
         SecItemDelete(q as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = q
-        add[kSecValueData as String] = Data(value.utf8)
-        SecItemAdd(add as CFDictionary, nil)
+        return String(decoding: data, as: UTF8.self)
     }
 }

@@ -15,30 +15,32 @@ Small and light: on Windows it is one native exe of about 0.5 MB, written in Rus
 
 - **Hotkey popup** — `Ctrl+Alt+T` (macOS `⌃⌥T`) opens the window, pressing it again closes it. `Enter`
   translates, `Shift+Enter` starts a new line, `Esc` hides the window.
-- **Translate the selection** (Windows) — select text in any program and press the hotkey: it is brought into
-  the window and translated. The selection is read through UI Automation where the program supports it (no keys
-  sent, clipboard untouched); otherwise ObTrans sends Ctrl+Insert and puts the clipboard back exactly as it was.
-  Windows that run as administrator (an elevated terminal, say) need ObTrans to run as administrator too; the
-  window says so when that is why nothing came over.
+- **Translate the selection** — select text in any program and press the hotkey: it is brought into the window
+  and translated. The selection is read through UI Automation (macOS: Accessibility) where the program supports it
+  (no keys sent, clipboard untouched); otherwise ObTrans sends Ctrl+Insert (macOS: ⌘C) and puts the clipboard back
+  exactly as it was. On Windows, windows that run as administrator (an elevated terminal, say) need ObTrans to run
+  as administrator too; on macOS, ObTrans needs to be turned on under System Settings → Privacy & Security →
+  Accessibility. The window says so when that is why nothing came over.
 - **Words and long texts** — an English word also shows its British and American IPA and its dictionary meanings
   by part of speech; long texts are split into chunks and translated in order.
 - **Screenshot translation** — `Ctrl+Alt+O` (macOS `⌃⌥O`) freezes the screen; drag a box around some text and
   it is recognized, put into the window and translated. It uses the OCR built into the system, so nothing is
   downloaded: on Windows 11 the engine of the Snipping Tool (the most accurate one, mixed Chinese and English
   included), otherwise the Windows OCR; on macOS, Vision.
-- **Screen translation** (Windows) — `Ctrl+Alt+P` works the same way, but the translation is drawn right on the
+- **Screen translation** — `Ctrl+Alt+P` (macOS `⌃⌥P`) works the same way, but the translation is drawn right on the
   screen, over the original text: a band of light sweeps across and the text turns into Chinese. Whatever the
   language of the original (English, Japanese…), the result is Chinese; lines already in Chinese are left alone.
-  The translated piece stays pinned to the screen like a sticker: drag to move it, scroll to zoom, `Ctrl+C` copies
-  the translation, a double click or `Esc` closes it, and the right-click menu can also copy the original or send
+  The translated piece stays pinned to the screen like a sticker: drag to move it, scroll to zoom, `Ctrl+C` (macOS
+  `⌘C`) copies the translation, a double click or `Esc` closes it, and the right-click menu can also copy the original or send
   it to the window.
 - **Direction** — detected automatically, or fixed to English → Chinese or Chinese → English from the menu.
 - **Engines** — Google Translate by default (free, no key). Add your own AI services under Settings →
   Translation engines: anything with an OpenAI-compatible API (DeepSeek, OpenAI, a local model…) or the Anthropic
-  API (Claude). Presets fill in the address and model; keys are stored encrypted (Windows DPAPI / macOS
-  Keychain).
+  API (Claude). Presets fill in the address and model; keys stay on your machine (encrypted with DPAPI on
+  Windows, in the app's settings on macOS).
 - **Read aloud** — the system voices, offline.
 - Follows the system proxy settings, and the system's light or dark theme.
+- The text size of the two boxes can be changed under Settings → General.
 
 ## Building
 
@@ -63,8 +65,10 @@ On a Mac with rustup and the Xcode command line tools:
 sh mac/build.sh      # mac/dist/ObTrans.app, universal (Apple silicon and Intel)
 ```
 
-The app is signed ad hoc, which is enough for your own Mac. The first screenshot translation asks for the
-Screen Recording permission.
+The app is signed ad hoc, which is enough for your own Mac. The first screenshot or screen translation asks for
+the Screen Recording permission (screen translation needs ObTrans restarted after granting it); translating the
+selection needs the Accessibility permission. An ad hoc signature changes with every build, so macOS sees a new
+app: turn both permissions off and on again after rebuilding.
 
 ## How it is put together
 

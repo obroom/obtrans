@@ -62,6 +62,8 @@ enum Act {
     /// 快捷键框右端的 ✕
     ClearHotkey(usize),
     Autostart,
+    /// 翻译窗口的字号 (弹菜单)
+    FontSize,
     /// 添加服务 (弹预设菜单)
     Add,
     /// 打开第 i 个服务
@@ -154,6 +156,7 @@ pub fn open() {
             let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, WINDOW_STYLE(WS_CHILD.0 | WS_TABSTOP.0 | (ES_AUTOHSCROLL | extra) as u32), 0, 0, 0, 0, Some(hwnd), Some(HMENU((200 + i) as *mut _)), Some(hinst), None).unwrap_or_default();
             send(e, WM_SETFONT, fonts.body.0 as usize, 1);
             obui::cue::set(e, hint);
+            obui::search_edit::attach(e); // 框里右边的 ✕ (ob 系列的输入框都有)
             e
         };
         let edits = [edit(E_NAME, 0, "显示在引擎下拉里的名字"), edit(E_URL, 0, "https://…"), edit(E_KEY, ES_PASSWORD, "加密后保存在这台电脑上"), edit(E_MODEL, 0, "以服务商文档里的名字为准")];
@@ -320,6 +323,15 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
                     b.left
                 });
             }
+            y += th / 2;
+            y = group(pal, fonts, &mut f, x0, x1, y, "翻译窗口");
+            y = row(pal, fonts, &mut f, x0, x1, y, "字号", "原文和译文两个框里的字", None, |f, r, cy| {
+                let b = rect(r - th * 6, cy - fh / 2, r, cy + fh / 2);
+                card::field(f, pal, th, b, Act::FontSize);
+                f.text(rect(b.left + th / 2, b.top, b.right - th * 3 / 2, b.bottom), &format!("{} 磅", cfg.font_size), fonts.body, pal.fg, card::LEFT_MID);
+                f.glyph(rect(b.right - th * 3 / 2, b.top, b.right - th / 4, b.bottom), 0xE70D, fonts.icon_small, pal.dim); // 下箭头
+                b.left
+            });
             y += th / 2;
             y = group(pal, fonts, &mut f, x0, x1, y, "系统");
             row(pal, fonts, &mut f, x0, x1, y, "开机启动", "登录 Windows 后在托盘里待命", None, |f, r, cy| {
@@ -575,6 +587,16 @@ fn act(hwnd: HWND, a: Act) {
             }
         }
         Act::Back => goto(hwnd, Page::Engines),
+        Act::FontSize => {
+            let sizes = config::FONT_SIZES;
+            let labels = sizes.map(|n| format!("{n} 磅"));
+            let now = config::get().font_size;
+            if let Some(i) = menu_at_cursor(hwnd, &labels.each_ref().map(String::as_str), sizes.iter().position(|n| *n == now)) {
+                config::update(|c| c.font_size = sizes[i]);
+                app::config_changed();
+                invalidate(hwnd);
+            }
+        }
         Act::Kind => {
             let Some(id) = current_service() else { return };
             commit();
@@ -876,6 +898,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if st.is_some_and(|s| s.recording.is_some()) {
                 app::register_hotkeys();
             }
+            app::settings_closed();
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

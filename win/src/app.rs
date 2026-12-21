@@ -21,7 +21,7 @@ use crate::config;
 
 pub const CLS: PCWSTR = w!("ObTransMain");
 pub const NAME: &str = "ObTrans";
-/// 强调色 (开关、选中项): 图标上的那个蓝 #2B7DE9 (COLORREF 是 0x00BBGGRR)
+/// 强调色 (开关、选中项): 蓝 #2B7DE9 (COLORREF 是 0x00BBGGRR)
 pub const ACCENT: COLORREF = COLORREF(0x00E97D2B);
 
 /// 第二个实例让已经开着的那个把窗口亮出来
@@ -68,6 +68,8 @@ const G_SETTINGS: &str = "\u{E713}";
 struct State {
     hwnd: HWND,
     fonts: Fonts,
+    /// 原文、译文两个框的字体 (字号在设置里调) 和它的字号
+    text_font: (HFONT, u32),
     pal: Pal,
     /// 第几次翻译: 晚回来的旧结果对不上号就扔掉
     seq: usize,
@@ -81,6 +83,8 @@ struct State {
     hotkey_ok: [bool; 3],
     /// 点截图按钮时窗口是开着的: 取消框选后要把它亮回来
     reshow: bool,
+    /// 设置是从翻译窗口的齿轮点开的 (翻译窗口为此收起了): 设置关掉后把它亮回来
+    reshow_after_settings: bool,
     /// 第几次取选中文字, 和是不是正在取 (超时 / 又按了一次之后, 晚回来的结果对不上号就扔掉)
     grab_seq: usize,
     grabbing: bool,
@@ -559,6 +563,13 @@ pub fn open_text(text: &str) {
     translate();
 }
 
+/// 设置窗口关掉了: 它是从翻译窗口点开的, 就把翻译窗口亮回来 (从托盘打开的不管)
+pub fn settings_closed() {
+    if with(|s| std::mem::take(&mut s.reshow_after_settings)) == Some(true) {
+        show_popup(false);
+    }
+}
+
 /// 截图翻译没成 (没认出字 / 翻译出错): 亮出窗口, 原因写在译文框里
 pub fn ocr_failed(e: String) {
     with(|s| s.seq += 1); // 作废还在路上的翻译, 免得它盖掉这条提示
@@ -659,7 +670,9 @@ pub fn run_app(show: bool) {
         let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, windows::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const i32 as *const c_void, 4);
 
         let edit = ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
-        let input = child(hwnd, w!("EDIT"), "", edit, WINDOW_EX_STYLE(0), IDC_IN, fonts.body);
+        let size = config::get().font_size;
+        let text_font = text_font(size);
+        let input = child(hwnd, w!("EDIT"), "", edit, WINDOW_EX_STYLE(0), IDC_IN, text_font);
         child(hwnd, w!("BUTTON"), G_SPEAK, WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_SPEAK_IN, fonts.icon);
         child(hwnd, w!("BUTTON"), G_CAMERA, WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_OCR, fonts.icon);
         // 方向和引擎都是「按钮 + 弹出菜单」, 不用下拉框: 跟旁边的按钮一样高、一样的样子 (下拉框的高度由字体定, 对不齐)
@@ -669,7 +682,7 @@ pub fn run_app(show: bool) {
             add_dropdown_arrow(b, th, pal.dim);
         }
         child(hwnd, w!("BUTTON"), "翻译", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_GO, fonts.body);
-        let output = child(hwnd, w!("EDIT"), "", edit | ES_READONLY as u32, WINDOW_EX_STYLE(0), IDC_OUT, fonts.body);
+        let output = child(hwnd, w!("EDIT"), "", edit | ES_READONLY as u32, WINDOW_EX_STYLE(0), IDC_OUT, text_font);
         child(hwnd, w!("BUTTON"), G_SPEAK, WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_SPEAK_OUT, fonts.icon);
         child(hwnd, w!("BUTTON"), G_COPY, WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_COPY, fonts.icon);
         child(hwnd, w!("BUTTON"), G_SETTINGS, WS_TABSTOP.0, WINDOW_EX_STYLE(0), IDC_SETTINGS, fonts.icon);
@@ -681,7 +694,7 @@ pub fn run_app(show: bool) {
         // 原文框右上角的 ✕: 有字才出现, 点了清空原文 (译文跟着清, 见 EN_CHANGE)
         obui::search_edit::attach(input);
 
-        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 3], reshow: false, grab_seq: 0, grabbing: false, last_copy: None, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, fonts, text_font: (text_font, size), pal, seq: 0, from: Lang::En, result: String::new(), engines: Vec::new(), hotkey_ok: [true; 3], reshow: false, reshow_after_settings: false, grab_seq: 0, grabbing: false, last_copy: None, split: config::get().split, band: (0, 0), boxes: 0, drag: None, min_w: 0, tip: HWND::default(), engine_label: String::new() }));
         tooltips(hwnd);
         dress(hwnd, dark, pal.card, pal.fg);
         if dark {
@@ -794,6 +807,28 @@ fn layout(hwnd: HWND) {
     at(IDC_SETTINGS, rc.right - pad - row, y, row, row);
 }
 
+/// 原文、译文框的字体: 系统消息字体换个字号 (不合理的值夹到能选的范围里)
+fn text_font(pt: u32) -> HFONT {
+    let pt = pt.clamp(config::FONT_SIZES[0], config::FONT_SIZES[config::FONT_SIZES.len() - 1]);
+    obui::card::msg_font(pt as i32 * 10, 400)
+}
+
+/// 设置里改了字号: 两个框换上新字体 (没改就什么都不做)
+fn apply_font_size(hwnd: HWND) {
+    let size = config::get().font_size;
+    let Some(old) = with(|s| s.text_font).filter(|(_, now)| *now != size) else { return };
+    let font = text_font(size);
+    with(|s| s.text_font = (font, size));
+    for id in [IDC_IN, IDC_OUT] {
+        send(item(id), WM_SETFONT, font.0 as usize, 1);
+    }
+    unsafe {
+        let _ = DeleteObject(old.0.into());
+    }
+    // 换字体会把文字区域重置成整个框: 重新排一次, 让出边距和 ✕ 的地方
+    layout(hwnd);
+}
+
 /// 拖的时候每个框至少留这么高 (三行字左右); 窗口太矮放不下就对半分
 fn min_box(th: i32, boxes: i32) -> i32 {
     (th * 3).min(boxes / 2)
@@ -894,13 +929,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     send(out, EM_SETSEL, 0, -1);
                     send(out, WM_COPY, 0, 0);
                     send(out, EM_SETSEL, usize::MAX, 0);
-                    // 按钮变成勾, 一秒后变回来
+                    // 按钮变成勾, COPIED_MS 后变回来
                     set_text(item(IDC_COPY), G_DONE);
-                    unsafe { SetTimer(Some(hwnd), TIMER_COPIED, 1000, None) };
+                    unsafe { SetTimer(Some(hwnd), TIMER_COPIED, crate::COPIED_MS, None) };
                 }
                 IDC_OCR => start_ocr(false),
                 IDC_SETTINGS => {
                     hide_popup(); // 翻译窗口是置顶的, 不收起会盖住设置窗口
+                    with(|s| s.reshow_after_settings = true); // 设置关掉后再亮回来
                     crate::settings::open();
                 }
                 _ => {}
@@ -948,6 +984,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_APP_CONFIG => {
+            apply_font_size(hwnd);
             fill_engines();
             register_hotkeys();
             LRESULT(0)
