@@ -18,7 +18,7 @@
   Windows 上以管理员身份运行的窗口（比如管理员终端），ObTrans 也要以管理员身份运行才取得到；Mac 上要在
   「系统设置 → 隐私与安全性 → 辅助功能」里打开 ObTrans。取不到时窗口里会提示。
 - **单词和长文**：查英文单词时显示英美音标，并按词性列出词典释义；长文自动分段，按顺序翻译。
-- **截图翻译**：`Ctrl+Alt+O`（Mac：`⌃⌥O`）冻结屏幕，框选一块文字，识别后放进窗口直接翻译。用的是系统自带的 OCR，
+- **截图翻译**：`Ctrl+Alt+O`（Mac：`⌃⌥O`）冻结屏幕（Mac 用系统截图的十字光标，同 ⌘⇧4），框选一块文字，识别后放进窗口直接翻译。用的是系统自带的 OCR，
   不用下载模型：Windows 11 用截图工具的引擎（最准，中英混排也行），没有就退回 Windows 自带的 OCR；Mac 用 Vision。
 - **屏幕翻译**：`Ctrl+Alt+P`（Mac：`⌃⌥P`）同样框选一块，译文直接盖在屏幕上原文的位置：一条光带扫过，原文就变成了中文。
   不管原文是英文、日文还是别的，一律译成中文；本来就是中文的行不动。译好的这一块像贴图一样钉在屏幕上：
@@ -31,6 +31,17 @@
 - 跟随系统代理设置（Google 在国内要靠它），跟随系统的浅色 / 深色主题。
 
 窗口能最大化；两个文本框中间那一行的空白处可以上下拖，调两个框的高度；框里的字号在「设置 → 常规」里调。
+
+## 下载
+
+到 [Releases](https://github.com/obroom/obtrans/releases/latest) 下载最新版。
+
+- **Windows**：下载 `obtrans-版本号-windows-x64.zip`，解压后运行 `obtrans.exe`，不用安装。exe 没有代码签名，
+  第一次运行如果被 SmartScreen 拦下，点「更多信息 → 仍要运行」。
+- **Mac**：下载 `obtrans-版本号-macos.zip`，解压后把 ObTrans 拖进「应用程序」。还没做公证，第一次打开会被系统拦下：
+  到「系统设置 → 隐私与安全性」，在下面点「仍要打开」。用到时系统会要两个权限，在「系统设置 → 隐私与安全性」里打开 ObTrans：
+  - 「辅助功能」：划词翻译要它读别的程序里选中的文字；
+  - 「录屏与系统录音」（macOS 14 及更早叫「屏幕录制」）：截图翻译和屏幕翻译要它截屏（屏幕翻译授权后要重开 ObTrans 才生效）。
 
 ## 编译
 
@@ -62,9 +73,8 @@ cargo test -p obtrans speaks -- --ignored                # 朗读半秒
 sh mac/build.sh      # 产物: mac/dist/ObTrans.app (Apple 芯片和 Intel 通用)
 ```
 
-用的是本机签名，在自己的 Mac 上能用；要发给别人得换成开发者证书并公证。第一次用截图 / 屏幕翻译时，系统会要「屏幕录制」权限
-（屏幕翻译要授权后重开 ObTrans 才生效）；划词翻译要「辅助功能」权限。本机签名每次重新编译都会变，
-系统会把它当成新程序，这两个权限要关掉再打开一次。
+用的是本机签名，在自己的 Mac 上能用；要发给别人得换成开发者证书并公证。要的权限同上（「辅助功能」「录屏与系统录音」）。
+本机签名每次重新编译都会变，系统会把它当成新程序，这两个权限要关掉再打开一次。
 
 ## 代码结构
 
@@ -77,7 +87,7 @@ mac/    Mac 程序 (Swift + AppKit), 把 core 编成静态库链接进去
 联网用各平台自己的系统接口（Windows 是 WinHTTP，Mac 是 URLSession），所以不带 HTTP / TLS 库，系统代理自然生效。
 接口有变动（比如 Google 换了参数）只改 `core`，两个平台一起修好。
 
-- 配置在 `%APPDATA%\ObTrans\config.json`（Mac 在系统的偏好设置里）。
+- 配置在 `%APPDATA%\ObTrans\config.json`（Key 用 DPAPI 加密）；Mac 在 `~/Library/Preferences/com.obroom.ObTrans.plist`（Key 是明文）。
 - 第一次截图翻译会把截图工具的 OCR 引擎（约 110 MB）拷到 `%APPDATA%\ObTrans\oneocr\`：
   系统不让直接加载应用包里的 DLL，拷出来才能用。
 - 改图标：图标来自 Obroom 图标套装（S4-C1）。Windows 换 `win/assets/obtrans.ico`；Mac 换 `mac/AppIcon.icns` 和菜单栏的单色模板图 `mac/MenuIcon.png`（18 px）、`mac/MenuIcon@2x.png`（36 px）。

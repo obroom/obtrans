@@ -60,7 +60,7 @@ final class HotKeys {
 
 enum OCR {
     /// 调系统的框选截图 (跟 ⌘⇧4 一样的十字光标), 截完用 Vision 识别。
-    /// 回调在主线程: nil = 取消了框选。第一次用系统会要「屏幕录制」权限
+    /// 回调在主线程: nil = 取消了框选。第一次用系统会要「录屏与系统录音」权限
     static func capture(completion: @escaping (Result<String, TransError>?) -> Void) {
         let path = NSTemporaryDirectory() + "obtrans-\(UUID().uuidString).png"
         let task = Process()

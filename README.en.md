@@ -23,10 +23,10 @@ Small and light: on Windows it is one native exe of about 0.5 MB, written in Rus
   Accessibility. The window says so when that is why nothing came over.
 - **Words and long texts** — an English word also shows its British and American IPA and its dictionary meanings
   by part of speech; long texts are split into chunks and translated in order.
-- **Screenshot translation** — `Ctrl+Alt+O` (macOS `⌃⌥O`) freezes the screen; drag a box around some text and
-  it is recognized, put into the window and translated. It uses the OCR built into the system, so nothing is
-  downloaded: on Windows 11 the engine of the Snipping Tool (the most accurate one, mixed Chinese and English
-  included), otherwise the Windows OCR; on macOS, Vision.
+- **Screenshot translation** — `Ctrl+Alt+O` (macOS `⌃⌥O`) freezes the screen (macOS uses the system's screenshot
+  crosshair, as with ⌘⇧4); drag a box around some text and it is recognized, put into the window and translated.
+  It uses the OCR built into the system, so nothing is downloaded: on Windows 11 the engine of the Snipping Tool
+  (the most accurate one, mixed Chinese and English included), otherwise the Windows OCR; on macOS, Vision.
 - **Screen translation** — `Ctrl+Alt+P` (macOS `⌃⌥P`) works the same way, but the translation is drawn right on the
   screen, over the original text: a band of light sweeps across and the text turns into Chinese. Whatever the
   language of the original (English, Japanese…), the result is Chinese; lines already in Chinese are left alone.
@@ -41,6 +41,20 @@ Small and light: on Windows it is one native exe of about 0.5 MB, written in Rus
 - **Read aloud** — the system voices, offline.
 - Follows the system proxy settings, and the system's light or dark theme.
 - The text size of the two boxes can be changed under Settings → General.
+
+## Download
+
+Get the latest version from [Releases](https://github.com/obroom/obtrans/releases/latest).
+
+- **Windows** — download `obtrans-<version>-windows-x64.zip`, unzip it and run `obtrans.exe`; nothing to install.
+  The exe is not code-signed: if SmartScreen stops it the first time, click "More info → Run anyway".
+- **macOS** — download `obtrans-<version>-macos.zip`, unzip it and drag ObTrans into Applications. It is not
+  notarized yet, so macOS blocks the first launch: open System Settings → Privacy & Security and click "Open Anyway"
+  at the bottom. When first needed, macOS asks for two permissions; turn ObTrans on for both under System Settings →
+  Privacy & Security:
+  - Accessibility — to read the selected text of other apps (translate the selection);
+  - Screen & System Audio Recording (called Screen Recording on macOS 14 and earlier) — to capture the screen
+    (screenshot and screen translation; screen translation needs ObTrans restarted after granting it).
 
 ## Building
 
@@ -65,10 +79,9 @@ On a Mac with rustup and the Xcode command line tools:
 sh mac/build.sh      # mac/dist/ObTrans.app, universal (Apple silicon and Intel)
 ```
 
-The app is signed ad hoc, which is enough for your own Mac. The first screenshot or screen translation asks for
-the Screen Recording permission (screen translation needs ObTrans restarted after granting it); translating the
-selection needs the Accessibility permission. An ad hoc signature changes with every build, so macOS sees a new
-app: turn both permissions off and on again after rebuilding.
+The app is signed ad hoc, which is enough for your own Mac; it needs the same two permissions as above. An ad hoc
+signature changes with every build, so macOS sees a new app: turn both permissions off and on again after
+rebuilding.
 
 ## How it is put together
 
@@ -81,6 +94,9 @@ mac/    the macOS app (Swift, AppKit), linking core as a static library
 
 Requests go out through each system's own HTTP stack (WinHTTP on Windows, URLSession on macOS), so no HTTP or
 TLS library is bundled and the system proxy just works.
+
+Settings live in `%APPDATA%\ObTrans\config.json` on Windows (keys encrypted with DPAPI) and in
+`~/Library/Preferences/com.obroom.ObTrans.plist` on macOS (keys in plain text).
 
 ## Built on
 

@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>ObTrans</string>
     <key>CFBundleIdentifier</key>
-    <string>app.obroom.obtrans</string>
+    <string>com.obroom.ObTrans</string>
     <key>CFBundleExecutable</key>
     <string>ObTrans</string>
     <key>CFBundleIconFile</key>

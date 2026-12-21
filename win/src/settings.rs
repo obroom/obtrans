@@ -328,7 +328,7 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
             y = row(pal, fonts, &mut f, x0, x1, y, "字号", "原文和译文两个框里的字", None, |f, r, cy| {
                 let b = rect(r - th * 6, cy - fh / 2, r, cy + fh / 2);
                 card::field(f, pal, th, b, Act::FontSize);
-                f.text(rect(b.left + th / 2, b.top, b.right - th * 3 / 2, b.bottom), &format!("{} 磅", cfg.font_size), fonts.body, pal.fg, card::LEFT_MID);
+                f.text(rect(b.left + th / 2, b.top, b.right - th * 3 / 2, b.bottom), &cfg.font_size.to_string(), fonts.body, pal.fg, card::LEFT_MID);
                 f.glyph(rect(b.right - th * 3 / 2, b.top, b.right - th / 4, b.bottom), 0xE70D, fonts.icon_small, pal.dim); // 下箭头
                 b.left
             });
@@ -589,7 +589,7 @@ fn act(hwnd: HWND, a: Act) {
         Act::Back => goto(hwnd, Page::Engines),
         Act::FontSize => {
             let sizes = config::FONT_SIZES;
-            let labels = sizes.map(|n| format!("{n} 磅"));
+            let labels = sizes.map(|n| n.to_string()); // 只写数字, 同 Word 的字号框
             let now = config::get().font_size;
             if let Some(i) = menu_at_cursor(hwnd, &labels.each_ref().map(String::as_str), sizes.iter().position(|n| *n == now)) {
                 config::update(|c| c.font_size = sizes[i]);

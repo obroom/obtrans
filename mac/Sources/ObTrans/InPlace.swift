@@ -30,7 +30,7 @@ enum ScreenSelect {
         // 没权限时拍到的只有桌面壁纸: 先问系统要, 要到了得重开程序才生效
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
-            return completion(.failure(TransError(message: "屏幕翻译要「屏幕录制」权限：在「系统设置 → 隐私与安全性 → 屏幕与系统录音」里打开 ObTrans，再退出重开 ObTrans。")))
+            return completion(.failure(TransError(message: "屏幕翻译要截屏权限：在「系统设置 → 隐私与安全性 → 录屏与系统录音」（macOS 14 及更早叫「屏幕录制」）里打开 ObTrans，再退出重开 ObTrans。")))
         }
         done = completion
         for screen in NSScreen.screens {

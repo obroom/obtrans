@@ -49,7 +49,7 @@ private struct GeneralTab: View {
             Section("翻译窗口") {
                 Row(title: "字号", detail: "原文和译文两个框里的字") {
                     Picker("", selection: $fontSize) {
-                        ForEach(Config.fontSizes, id: \.self) { Text("\($0) 点").tag($0) }
+                        ForEach(Config.fontSizes, id: \.self) { Text("\($0)").tag($0) }
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -269,12 +269,11 @@ private let repoURL = "https://github.com/obroom/obtrans"
 /// 检查更新用 GitHub 的「最新发布」接口, 不用自己的网站
 private let releasesAPI = "https://api.github.com/repos/obroom/obtrans/releases/latest"
 private let releasesURL = "https://github.com/obroom/obtrans/releases/latest"
-/// 我们的其他程序 (效率搭档), 跟 Windows 版同一份
+/// 我们的其他程序 (效率搭档)。跟 Windows 版比少了 ObCleaner: 它只有 Windows 版, 不做 Mac 版
 private let siblings = [
     ("HotKit", "https://hotkit.app", "心流工具箱：轻巧、顺手、随心。"),
     ("ObCommander", "https://obcommander.com", "双栏文件管理器：高效、通达、专注。"),
     ("ObEdit", "https://obedit.obroom.com", "更好的编辑器：轻巧、秒开、流畅。"),
-    ("ObCleaner", "https://github.com/obroom/obcleaner", "系统清理：清垃圾、卸干净、解文件锁。"),
 ]
 
 private struct AboutTab: View {

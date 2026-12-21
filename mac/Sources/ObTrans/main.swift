@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = editMenu()
+        Config.migrateOldDomain() // 先搬设置: 搬 Key 要看设置里有哪些服务
         Config.migrateKeychain()
         popup = PopupController(openSettings: { [weak self] in
             self?.reshowPopup = true

@@ -194,6 +194,16 @@ enum Config {
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
+    /// 包标识从 app.obroom.obtrans 改成了 com.obroom.ObTrans (跟别的 ob 程序一样), UserDefaults 跟着包标识走:
+    /// 第一次启动把旧标识下的设置拷过来 (新的这边已经有的不盖)。旧的留着不删
+    static func migrateOldDomain() {
+        guard !d.bool(forKey: "migratedOldDomain") else { return }
+        for (k, v) in d.persistentDomain(forName: "app.obroom.obtrans") ?? [:] where d.object(forKey: k) == nil {
+            d.set(v, forKey: k)
+        }
+        d.set(true, forKey: "migratedOldDomain")
+    }
+
     /// 老版本把 Key 放在系统钥匙串里: 第一次启动时搬过来, 钥匙串里的删掉。只搬一次
     static func migrateKeychain() {
         guard !d.bool(forKey: "keysMigrated") else { return }
@@ -259,7 +269,7 @@ enum Config {
 
 /// 老版本存 Key 的地方 (系统钥匙串), 只剩搬家用 (Config.migrateKeychain)
 enum Keychain {
-    private static let service = "app.obroom.obtrans"
+    private static let service = "app.obroom.obtrans" // 老的包标识, 当时用它当钥匙串的服务名
 
     /// 取出 account 的 Key 并从钥匙串里删掉; 没有就是空串
     static func take(_ account: String) -> String {
