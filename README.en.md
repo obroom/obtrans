@@ -48,9 +48,8 @@ Get the latest version from [Releases](https://github.com/obroom/obtrans/release
 
 - **Windows** — download `obtrans-<version>-windows-x64.zip`, unzip it and run `obtrans.exe`; nothing to install.
   The exe is not code-signed: if SmartScreen stops it the first time, click "More info → Run anyway".
-- **macOS** — download `obtrans-<version>-macos.zip`, unzip it and drag ObTrans into Applications. It is not
-  notarized yet, so macOS blocks the first launch: open System Settings → Privacy & Security and click "Open Anyway"
-  at the bottom. When first needed, macOS asks for two permissions; turn ObTrans on for both under System Settings →
+- **macOS** — download `obtrans-<version>-macos.dmg`, open it and drag ObTrans into Applications. It is
+  notarized by Apple. When first needed, macOS asks for two permissions; turn ObTrans on for both under System Settings →
   Privacy & Security:
   - Accessibility — to read the selected text of other apps (translate the selection);
   - Screen & System Audio Recording (called Screen Recording on macOS 14 and earlier) — to capture the screen
@@ -79,9 +78,16 @@ On a Mac with rustup and the Xcode command line tools:
 sh mac/build.sh      # mac/dist/ObTrans.app, universal (Apple silicon and Intel)
 ```
 
-The app is signed ad hoc, which is enough for your own Mac; it needs the same two permissions as above. An ad hoc
-signature changes with every build, so macOS sees a new app: turn both permissions off and on again after
-rebuilding.
+The app is signed with the Developer ID certificate in your keychain, or ad hoc if there is none, which is enough for
+your own Mac only. It needs the same two permissions as above. An ad hoc signature changes with every build, so macOS
+sees a new app: turn both permissions off and on again after rebuilding. A certificate's signature stays the same.
+
+To give the app to others, make a notarized .dmg:
+
+```sh
+xcrun notarytool store-credentials obroom      # once: asks for the Apple ID, an app-specific password and the team ID
+NOTARY_PROFILE=obroom sh mac/package.sh        # mac/dist/obtrans-v<version>-macos.dmg
+```
 
 ## How it is put together
 

@@ -38,8 +38,7 @@
 
 - **Windows**：下载 `obtrans-版本号-windows-x64.zip`，解压后运行 `obtrans.exe`，不用安装。exe 没有代码签名，
   第一次运行如果被 SmartScreen 拦下，点「更多信息 → 仍要运行」。
-- **Mac**：下载 `obtrans-版本号-macos.zip`，解压后把 ObTrans 拖进「应用程序」。还没做公证，第一次打开会被系统拦下：
-  到「系统设置 → 隐私与安全性」，在下面点「仍要打开」。用到时系统会要两个权限，在「系统设置 → 隐私与安全性」里打开 ObTrans：
+- **Mac**：下载 `obtrans-版本号-macos.dmg`，打开后把 ObTrans 拖进「应用程序」。已经过苹果公证。用到时系统会要两个权限，在「系统设置 → 隐私与安全性」里打开 ObTrans：
   - 「辅助功能」：划词翻译要它读别的程序里选中的文字；
   - 「录屏与系统录音」（macOS 14 及更早叫「屏幕录制」）：截图翻译和屏幕翻译要它截屏（屏幕翻译授权后要重开 ObTrans 才生效）。
 
@@ -73,8 +72,15 @@ cargo test -p obtrans speaks -- --ignored                # 朗读半秒
 sh mac/build.sh      # 产物: mac/dist/ObTrans.app (Apple 芯片和 Intel 通用)
 ```
 
-用的是本机签名，在自己的 Mac 上能用；要发给别人得换成开发者证书并公证。要的权限同上（「辅助功能」「录屏与系统录音」）。
-本机签名每次重新编译都会变，系统会把它当成新程序，这两个权限要关掉再打开一次。
+钥匙串里有 Developer ID 证书就用它签名，没有就用本机签名，只能在自己的 Mac 上用。要的权限同上（「辅助功能」「录屏与系统录音」）。
+本机签名每次重新编译都会变，系统会把它当成新程序，这两个权限要关掉再打开一次；用证书签的不会变。
+
+要发给别人，打成公证过的 dmg：
+
+```sh
+xcrun notarytool store-credentials obroom      # 只做一次: 按提示填 Apple ID、App 专用密码、团队号
+NOTARY_PROFILE=obroom sh mac/package.sh        # 产物: mac/dist/obtrans-v版本号-macos.dmg
+```
 
 ## 代码结构
 

@@ -38,18 +38,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${{ github.ref_name }}" "obtrans-${{ github.ref_name }}-windows-x64.zip" --title "ObTrans ${{ github.ref_name }}" --generate-notes
 
-  macos:
-    needs: windows
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update
-      - uses: Swatinem/rust-cache@v2
-      - run: sh mac/build.sh
-      - name: Package and attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # ditto keeps the bundle's symlinks and signature intact (plain zip doesn't)
-          ditto -c -k --keepParent mac/dist/ObTrans.app "obtrans-${{ github.ref_name }}-macos.zip"
-          gh release upload "${{ github.ref_name }}" "obtrans-${{ github.ref_name }}-macos.zip"
+  # The Mac package isn't built here: the Developer ID key stays on the maintainer's Mac. After this job, there:
+  #   NOTARY_PROFILE=obroom sh mac/package.sh && gh release upload <tag> mac/dist/obtrans-<tag>-macos.dmg

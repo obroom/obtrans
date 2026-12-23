@@ -1,6 +1,7 @@
 #!/bin/sh
 # 在 Mac 上打出 dist/ObTrans.app (Intel 和 Apple 芯片通用):
 #   ./mac/build.sh
+# 发给别人的安装包 (dmg, 公证) 用 package.sh 打。
 # 要装好 Rust (rustup) 和 Xcode 命令行工具 (swift、lipo、iconutil、codesign)。
 set -eu
 cd "$(dirname "$0")"
@@ -38,6 +39,12 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -n 1)
 # 菜单栏图标是单色模板图 (18 / 36 px), 随系统深浅色染色
 cp AppIcon.icns MenuIcon.png MenuIcon@2x.png "$APP/Contents/Resources/"
 
-# 4. 本机签名 (没有开发者证书也能在自己电脑上跑; 要发给别人得换成正式证书并公证)
-codesign --force --sign - "$APP"
-echo "OK: $(pwd)/$APP"
+# 4. 签名: 钥匙串里有 Developer ID 证书就用它 (公证要求强化运行时和时间戳), 没有就本机签名, 只能在自己电脑上跑
+SIGN_ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+if [ -n "$SIGN_ID" ]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+else
+    codesign --force --sign - "$APP"
+fi
+codesign --verify --strict "$APP"
+echo "OK: $(pwd)/$APP (${SIGN_ID:-本机签名})"

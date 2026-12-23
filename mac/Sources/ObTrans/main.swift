@@ -36,11 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.popup.applyFont()
         }
 
-        // 头一回启动把窗口亮出来 (不然只多了个菜单栏图标, 不知道怎么用); 以后都安静地待在菜单栏
-        if !UserDefaults.standard.bool(forKey: "launchedBefore") {
-            UserDefaults.standard.set(true, forKey: "launchedBefore")
-            popup.show()
-        }
+        // 手动打开就把窗口亮出来 (不然只多了个菜单栏图标, 像没反应); 开机自动启动的安静地待在菜单栏
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+        if !atLogin { popup.show() }
+    }
+
+    /// 已经在运行时又双击了一次: 把窗口亮出来 (设置开着就亮设置, 不然会被翻译窗口盖住)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if settingsWindow?.isVisible == true { openSettings() } else { popup.show() }
+        return false
     }
 
     private func buildMenu() -> NSMenu {
