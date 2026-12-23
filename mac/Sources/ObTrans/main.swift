@@ -25,13 +25,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuIcon?.isTemplate = true
         menuIcon?.accessibilityDescription = "ObTrans"
         statusItem.button?.image = menuIcon ?? NSImage(systemSymbolName: "translate", accessibilityDescription: "ObTrans")
-        statusItem.menu = buildMenu()
+        // 左键弹翻译窗口, 右键弹菜单 (同 Windows 版)。菜单不能一直挂着: 挂着的话左键也是弹菜单
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         registerHotkeys()
         ClipboardWatch.start() // 划词翻译要知道谁刚复制过 (选中即复制的程序)
         NotificationCenter.default.addObserver(forName: Config.changed, object: nil, queue: .main) { [weak self] _ in
             self?.registerHotkeys()
-            self?.statusItem.menu = self?.buildMenu() // 菜单上显示着快捷键
             self?.popup.reloadEngines()
             self?.popup.applyFont()
         }
@@ -47,6 +49,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if settingsWindow?.isVisible == true { openSettings() } else { popup.show() }
         return false
+    }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        // 按住 Control 点左键 = 右键, 系统的习惯
+        guard event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true else { return popup.show() }
+        statusItem.menu = buildMenu() // 现建: 菜单上显示着快捷键, 设置里可能刚改过
+        statusItem.button?.performClick(nil) // 菜单关掉才返回
+        statusItem.menu = nil
     }
 
     private func buildMenu() -> NSMenu {
