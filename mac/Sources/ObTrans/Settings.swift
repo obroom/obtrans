@@ -285,32 +285,42 @@ private struct AboutTab: View {
     var body: some View {
         Form {
             Section("关于") {
-                LabeledContent {
-                    HStack {
-                        if newer {
-                            Button("下载") { open(releasesURL) }
-                        } else {
-                            Button(checking ? "正在检查…" : "检查更新") { check() }.disabled(checking)
+                HStack {
+                    icon("AppIcon")
+                    LabeledContent {
+                        HStack {
+                            if newer {
+                                Button("下载") { open(releasesURL) }
+                            } else {
+                                Button(checking ? "正在检查…" : "检查更新") { check() }.disabled(checking)
+                            }
+                            Button("GitHub") { open(repoURL) }
                         }
-                        Button("GitHub") { open(repoURL) }
+                    } label: {
+                        Text("ObTrans \(version)")
+                        Text(status)
                     }
-                } label: {
-                    Text("ObTrans \(version)")
-                    Text(status)
                 }
             }
             Section("效率搭档") {
                 ForEach(siblings, id: \.0) { s in
-                    LabeledContent {
-                        Button("官网") { open(s.1) }
-                    } label: {
-                        Text(s.0)
-                        Text(s.2)
+                    HStack {
+                        icon(s.0.lowercased()) // mac/siblings 里的 PNG, 文件名是程序名小写
+                        LabeledContent {
+                            Button("官网") { open(s.1) }
+                        } label: {
+                            Text(s.0)
+                            Text(s.2)
+                        }
                     }
                 }
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(nsImage: NSImage(named: name) ?? NSImage()).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
     }
 
     private func open(_ url: String) {

@@ -38,6 +38,8 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -n 1)
 # 图标: 设计给的成品 (Obroom 图标套装 S4-C1), 小尺寸是单独调过的, 不要从大图缩。
 # 菜单栏图标是单色模板图 (18 / 36 px), 随系统深浅色染色
 cp AppIcon.icns MenuIcon.png MenuIcon@2x.png "$APP/Contents/Resources/"
+# 关于页「效率搭档」的图标
+cp siblings/*.png "$APP/Contents/Resources/"
 
 # 4. 签名: 钥匙串里有 Developer ID 证书就用它 (公证要求强化运行时和时间戳), 没有就本机签名, 只能在自己电脑上跑
 SIGN_ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)

@@ -31,7 +31,8 @@ const REPO_URL: &str = "https://github.com/obroom/obtrans";
 /// 检查更新用 GitHub 的「最新发布」接口, 不用自己的网站
 const RELEASES_API: &str = "https://api.github.com/repos/obroom/obtrans/releases/latest";
 const RELEASES_URL: &str = "https://github.com/obroom/obtrans/releases/latest";
-/// 我们的其他程序 (关于页的「效率搭档」): (名字, 网址, 一句话介绍)。照 ObCleaner 的
+/// 我们的其他程序 (关于页的「效率搭档」): (名字, 网址, 一句话介绍)。照 ObCleaner 的。
+/// 图标在 assets/siblings, build.rs 按这个顺序编进去
 const SIBLINGS: [(&str, &str, &str); 4] = [
     ("HotKit", "https://hotkit.app", "心流工具箱：轻巧、顺手、随心。"),
     ("ObCommander", "https://obcommander.com", "双栏文件管理器：高效、通达、专注。"),
@@ -204,6 +205,12 @@ fn group(pal: &Pal, fonts: &Fonts, f: &mut Frame<Act>, x0: i32, x1: i32, y: i32,
 /// click = 整张卡片都能点 (悬停变色), 比如服务列表里的一项
 #[allow(clippy::too_many_arguments)]
 fn row(pal: &Pal, fonts: &Fonts, f: &mut Frame<Act>, x0: i32, x1: i32, y: i32, label: &str, desc: &str, click: Option<Act>, ctl: impl FnOnce(&mut Frame<Act>, i32, i32) -> i32) -> i32 {
+    row_indent(pal, fonts, f, x0, x1, y, 0, label, desc, click, ctl)
+}
+
+/// 同 [`row`], 文字往右让出 indent (左边放图标)
+#[allow(clippy::too_many_arguments)]
+fn row_indent(pal: &Pal, fonts: &Fonts, f: &mut Frame<Act>, x0: i32, x1: i32, y: i32, indent: i32, label: &str, desc: &str, click: Option<Act>, ctl: impl FnOnce(&mut Frame<Act>, i32, i32) -> i32) -> i32 {
     let (th, sth) = (fonts.th, fonts.sth);
     let h = if desc.is_empty() { th * 5 / 2 } else { th * 3 / 2 + th + sth };
     let rc = rect(x0, y, x1, y + h);
@@ -217,7 +224,7 @@ fn row(pal: &Pal, fonts: &Fonts, f: &mut Frame<Act>, x0: i32, x1: i32, y: i32, l
         f.hit(rc, a);
     }
     let left = ctl(f, rc.right - th, (rc.top + rc.bottom) / 2);
-    let (lx, lr) = (rc.left + th, left - th);
+    let (lx, lr) = (rc.left + th + indent, left - th);
     if desc.is_empty() {
         f.text(rect(lx, rc.top, lr, rc.bottom), label, fonts.body, pal.fg, card::LEFT_MID);
     } else {
@@ -258,12 +265,13 @@ fn min_client(th: i32) -> (i32, i32) {
 
 /// 排出整页: 要画的东西 + 可点的区域, 外加四个输入框该摆在哪 (客户区坐标; 不在服务页时没用)。
 /// 左边导航不动, 右边内容按 s.scroll 往上挪, 比窗口高就出滚动条
-fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
+fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4], Vec<RECT>) {
     let (pal, fonts) = (&s.pal, &s.fonts);
     let th = fonts.th;
     let fh = th * 8 / 5; // 输入框类控件的高度
     let mut f = Frame::new(s.hot, s.down);
     let mut edits = [RECT::default(); 4];
+    let mut icons = Vec::new();
     let cfg = config::get();
 
     let nav_w = th * 10;
@@ -369,7 +377,7 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
             hint(pal, fonts, &mut f, x0, x1, y, note)
         }
         Page::Service(id) => {
-            let Some(sv) = cfg.service(id) else { return (f, edits) };
+            let Some(sv) = cfg.service(id) else { return (f, edits, icons) };
             // 返回箭头 + 「翻译引擎 › 名字」
             let back = rect(x0 - th / 4, y, x0 - th / 4 + fh, y + fh);
             f.rbox(back, th as f32 * 0.25, f.state_fill(Act::Back, None, pal.hover, pal.press), None);
@@ -410,7 +418,11 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
             y = group(pal, fonts, &mut f, x0, x1, y, "关于");
             let about = format!("{} {}", app::NAME, env!("CARGO_PKG_VERSION"));
             let desc = s.update.clone().unwrap_or_else(|| "中英互译 · 截图翻译 · 朗读".to_string());
-            y = row(pal, fonts, &mut f, x0, x1, y, &about, &desc, None, |f, r, cy| {
+            // 图标的位置: 卡片左边, 两个字高见方; 文字往右让出 indent
+            let icon = |cy: i32| rect(x0 + th, cy - th, x0 + th * 3, cy + th);
+            let indent = th * 5 / 2;
+            y = row_indent(pal, fonts, &mut f, x0, x1, y, indent, &about, &desc, None, |f, r, cy| {
+                icons.push(icon(cy));
                 let l = button(pal, fonts, f, r, cy, "GitHub", Act::Repo, false, true);
                 if s.newer {
                     button(pal, fonts, f, l - th / 2, cy, "下载", Act::Download, true, true)
@@ -421,14 +433,17 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4]) {
             y += th / 2;
             y = group(pal, fonts, &mut f, x0, x1, y, "效率搭档");
             for (i, (name, _, desc)) in SIBLINGS.iter().enumerate() {
-                y = row(pal, fonts, &mut f, x0, x1, y, name, desc, None, |f, r, cy| button(pal, fonts, f, r, cy, "官网", Act::Site(i), false, true));
+                y = row_indent(pal, fonts, &mut f, x0, x1, y, indent, name, desc, None, |f, r, cy| {
+                    icons.push(icon(cy));
+                    button(pal, fonts, f, r, cy, "官网", Act::Site(i), false, true)
+                });
             }
             y
         }
     };
     f.content_h = end + s.scroll + th / 2;
     card::scrollbar(&mut f, pal, th, cw, ch, s.scroll, s.thumb_hot || s.thumb_drag.is_some());
-    (f, edits)
+    (f, edits, icons)
 }
 
 /// 服务页的四个输入框摆到这一刻排版算出来的位置 (换页、滚动、改窗口大小之后都要调)
@@ -652,6 +667,29 @@ fn act(hwnd: HWND, a: Act) {
     invalidate(hwnd);
 }
 
+/// obui 的显示列表画不了图标: 先整张画到内存位图, 盖上图标再一次贴出去 (直接往窗口上补画, 鼠标一动就闪)。
+/// 第 i 个图标是 build.rs 编进去的资源号 i + 1: 1 是 ObTrans 自己, 后面是效率搭档
+fn render_with_icons(hdc: HDC, rc: &RECT, ops: &[card::Op], icons: &[RECT], bg: COLORREF, rt: &mut Option<ID2D1DCRenderTarget>) {
+    unsafe {
+        let mem = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+        let old = SelectObject(mem, bmp.into());
+        card::render(mem, rc, ops, bg, rt);
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        for (i, r) in icons.iter().enumerate() {
+            let size = r.right - r.left;
+            if let Ok(h) = LoadImageW(Some(hinst.into()), PCWSTR((i + 1) as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                let _ = DrawIconEx(mem, r.left, r.top, HICON(h.0), size, size, 0, None, DI_NORMAL);
+                let _ = DestroyIcon(HICON(h.0));
+            }
+        }
+        let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, Some(mem), 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
     let recording = || with(|s| s.recording).flatten();
@@ -660,8 +698,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let mut ps = PAINTSTRUCT::default();
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             let rc = client_rect(hwnd);
-            if let Some((frame, bg, mut rt)) = with(|s| (build(s, rc.right, rc.bottom).0, s.pal.win, s.rt.take())) {
-                card::render(hdc, &rc, &frame.ops, bg, &mut rt);
+            if let Some(((frame, _, icons), bg, mut rt)) = with(|s| (build(s, rc.right, rc.bottom), s.pal.win, s.rt.take())) {
+                if icons.is_empty() {
+                    card::render(hdc, &rc, &frame.ops, bg, &mut rt);
+                } else {
+                    render_with_icons(hdc, &rc, &frame.ops, &icons, bg, &mut rt);
+                }
                 with(|s| {
                     s.rt = rt;
                     s.hits = frame.hits;

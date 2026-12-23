@@ -37,6 +37,7 @@ fn main() {
     embed_resources(&out_dir, &ver, &ver4);
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/obtrans.ico");
+    println!("cargo:rerun-if-changed=assets/siblings");
 }
 
 /// 图标 + 版本信息, 走 rc.exe。找不到 rc.exe 只是 exe 没图标, 不让编译失败
@@ -48,10 +49,18 @@ fn embed_resources(out_dir: &std::path::Path, ver: &str, ver4: &str) {
     let ico = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/obtrans.ico");
     assert!(ico.exists(), "missing {}", ico.display());
     let ver_commas = ver4.replace('.', ",");
+    // 关于页「效率搭档」的图标, 资源号 2..5 跟 settings::SIBLINGS 的顺序对上
+    let siblings: String = [(2, "hotkit"), (3, "obcommander"), (4, "obedit"), (5, "obcleaner")]
+        .iter()
+        .map(|(id, file)| {
+            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/siblings/{file}.ico"));
+            format!("{id} ICON \"{}\"\n", p.to_string_lossy().replace('\\', "\\\\"))
+        })
+        .collect();
     // 图标放在资源号 1: obui 按这个号取 (win::ICON_ID)
     let script = format!(
         r#"1 ICON "{}"
-
+{siblings}
 1 VERSIONINFO
 FILEVERSION {ver_commas}
 PRODUCTVERSION {ver_commas}
