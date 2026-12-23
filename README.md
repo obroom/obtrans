@@ -1,3 +1,5 @@
+<img src="screenshots/logo.png" width="96" alt="ObTrans">
+
 # ObTrans
 
 **简体中文** · [English](README.en.md)
