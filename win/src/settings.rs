@@ -37,7 +37,7 @@ const SIBLINGS: [(&str, &str, &str); 4] = [
     ("HotKit", "https://hotkit.app", "心流工具箱：轻巧、顺手、随心。"),
     ("ObCommander", "https://obcommander.com", "双栏文件管理器：高效、通达、专注。"),
     ("ObEdit", "https://obedit.obroom.com", "更好用的编辑器：轻巧、秒开、流畅。"),
-    ("ObCleaner", "https://github.com/obroom/obcleaner", "系统清理：清垃圾、卸干净、解文件锁。"),
+    ("ObCleaner", "https://github.com/obroom/obcleaner", "系统清理工具：干净、彻底、安全。"),
 ];
 
 /// 输入框: 名称 / 接口地址 / Key / 模型 (下标同 State::edits)
