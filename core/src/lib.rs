@@ -79,11 +79,18 @@ pub struct HttpReq {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// 最多等几秒, 从发出去到收完整个响应
+    pub timeout: u64,
 }
 
 /// Google 免费接口一次最多几千字; AI 一块太大容易超出输出上限
 const GOOGLE_CHUNK: usize = 4000;
 const AI_CHUNK: usize = 8000;
+
+/// AI 是整段翻完才一次返回的, 所以按长度给时间: 一句话 30 秒出头, 越长越多, 最多 2 分钟 (满满一块中文要译一两分钟)
+fn ai_timeout(body: &str) -> u64 {
+    (30 + body.len() as u64 / 200).min(120)
+}
 
 /// Claude 里支持「拒答时自动换模型重试」的那几个 (官方接口才开)
 const FALLBACK_MODELS: [&str; 5] = ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"];
@@ -132,19 +139,24 @@ fn build(engine: &Engine, text: &str, sl: &str, tl: &str, prompt: String) -> Vec
                 url: format!("https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl={sl}&tl={tl}&hl=zh-CN&dt=t&dt=bd"),
                 headers: vec![h("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")],
                 body: format!("q={}", urlencode(c)),
+                timeout: 15,
             })
             .collect(),
         Kind::OpenAi => chunks(text, AI_CHUNK)
             .iter()
-            .map(|c| HttpReq {
-                url: format!("{base}/chat/completions"),
-                headers: vec![h("Content-Type", "application/json"), h("Authorization", &format!("Bearer {}", engine.key))],
-                body: json!({
+            .map(|c| {
+                let body = json!({
                     "model": engine.model,
                     "stream": false,
                     "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": c}],
                 })
-                .to_string(),
+                .to_string();
+                HttpReq {
+                    url: format!("{base}/chat/completions"),
+                    headers: vec![h("Content-Type", "application/json"), h("Authorization", &format!("Bearer {}", engine.key))],
+                    timeout: ai_timeout(&body),
+                    body,
+                }
             })
             .collect(),
         Kind::Anthropic => {
@@ -167,7 +179,8 @@ fn build(engine: &Engine, text: &str, sl: &str, tl: &str, prompt: String) -> Vec
                         headers.push(h("anthropic-beta", "server-side-fallback-2026-07-01"));
                         body["fallbacks"] = json!("default");
                     }
-                    HttpReq { url: url.clone(), headers, body: body.to_string() }
+                    let body = body.to_string();
+                    HttpReq { url: url.clone(), headers, timeout: ai_timeout(&body), body }
                 })
                 .collect()
         }
@@ -265,6 +278,7 @@ pub fn phonetic_request(text: &str) -> Option<HttpReq> {
         url: "https://dict.youdao.com/jsonapi".to_string(),
         headers: vec![h("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")],
         body: format!("q={}", urlencode(text.trim())),
+        timeout: 10,
     })
 }
 
@@ -458,6 +472,18 @@ mod tests {
         assert_eq!(detect("我用 Rust 写程序"), Lang::Zh);
         assert_eq!(detect("The word 你好 means hello"), Lang::En);
         assert_eq!(detect("123 !?"), Lang::En);
+    }
+
+    #[test]
+    fn timeout_grows_with_the_text() {
+        let ai = |text: &str| {
+            let e = Engine { kind: Kind::OpenAi, base_url: "https://x".into(), key: String::new(), model: String::new() };
+            requests(&e, text, Lang::Zh)[0].timeout
+        };
+        assert!((30..40).contains(&ai("你好")));
+        assert!(ai(&"字".repeat(2000)) > ai("你好"));
+        assert_eq!(ai(&"字".repeat(8000)), 120);
+        assert_eq!(requests(&Engine::google(), "你好", Lang::Zh)[0].timeout, 15);
     }
 
     #[test]

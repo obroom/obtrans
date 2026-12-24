@@ -81,16 +81,17 @@ private struct GeneralTab: View {
 // ───────────── 单行输入框 ─────────────
 
 /// 单行输入框, 框里右边一个 ✕ (ob 系列的输入框都有): 有字才出, 点了清空, 焦点留在框里; Esc 也清空。
-/// secure = 密码框 (API Key)
+/// secure = 密码框 (API Key): 平时是圆点, ✕ 右边多一个眼睛, 点了看原文, 再点藏回去
 private struct ClearField: View {
     let prompt: String
     @Binding var text: String
     var secure = false
+    @State private var shown = false
     @FocusState private var focused: Bool
 
     var body: some View {
         Group {
-            if secure {
+            if secure && !shown {
                 SecureField("", text: $text, prompt: Text(prompt))
             } else {
                 TextField("", text: $text, prompt: Text(prompt))
@@ -101,24 +102,35 @@ private struct ClearField: View {
         .multilineTextAlignment(.leading) // 分组表单默认把字靠右
         .focused($focused)
         .onExitCommand { text = "" }
-        // 边框自己画: 右边给 ✕ 留出地方, 字不钻到它底下
+        // 边框自己画: 右边给 ✕ (和眼睛) 留出地方, 字不钻到它们底下
         .padding(.leading, 7)
-        .padding(.trailing, 24)
+        .padding(.trailing, secure ? 52 : 24)
         .padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 5).stroke(focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 2 : 1))
         .overlay(alignment: .trailing) {
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    focused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                        focused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空")
                 }
-                .buttonStyle(.plain)
-                .help("清空")
-                .padding(.trailing, 6)
+                if secure {
+                    Button { shown.toggle() } label: {
+                        Image(systemName: shown ? "eye.slash" : "eye").font(.system(size: 12)).foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(shown ? "隐藏" : "显示")
+                }
             }
+            .padding(.trailing, 6)
         }
     }
 }
@@ -167,7 +179,7 @@ private struct EnginesTab: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             }
-            .frame(width: 200)
+            .frame(width: 170)
             .padding([.leading, .vertical], 20)
 
             Group {
@@ -217,7 +229,7 @@ private struct ServiceForm: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("名称") { ClearField(prompt: "显示在引擎下拉里的名字", text: $service.name).frame(width: 240) }
+                LabeledContent("名称") { ClearField(prompt: "显示在引擎下拉里的名字", text: $service.name).frame(width: 300) }
                 LabeledContent("接口格式") {
                     Picker("", selection: $service.kind) {
                         Text("OpenAI 兼容").tag("openai")
@@ -226,9 +238,9 @@ private struct ServiceForm: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                LabeledContent("接口地址") { ClearField(prompt: "https://…", text: $service.base_url).frame(width: 240) }
-                LabeledContent("API Key") { ClearField(prompt: "保存在本机的设置里", text: $key, secure: true).frame(width: 240) }
-                LabeledContent("模型") { ClearField(prompt: "以服务商文档里的名字为准", text: $service.model).frame(width: 240) }
+                LabeledContent("接口地址") { ClearField(prompt: "https://…", text: $service.base_url).frame(width: 300) }
+                LabeledContent("API Key") { ClearField(prompt: "保存在本机的设置里", text: $key, secure: true).frame(width: 300) }
+                LabeledContent("模型") { ClearField(prompt: "以服务商文档里的名字为准", text: $service.model).frame(width: 300) }
             } footer: {
                 Text("DeepSeek、OpenAI、本机的模型 (Ollama 等) 都选「OpenAI 兼容」，Claude 选「Anthropic」。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -254,7 +266,7 @@ private struct ServiceForm: View {
         testResult = ""
         let engine = Engine(kind: service.kind, base_url: trimmed(service.base_url), key: trimmed(key), model: trimmed(service.model))
         Task { @MainActor in
-            switch await Core.translate(engine, "hello", from: .en) {
+            switch await Core.test(engine) {
             case .success(let t): testResult = "成功：hello → " + (t.text.split(separator: "\n").first.map(String.init) ?? "")
             case .failure(let e): testResult = "失败：" + e.message
             }

@@ -34,7 +34,7 @@ pub unsafe extern "C" fn obtrans_detect(text: *const c_char) -> *mut c_char {
 }
 
 /// engine_json = `{"kind": "google" | "openai" | "anthropic", "base_url", "key", "model"}`, from = "zh" | "en"。
-/// 返回 `[{"url", "headers": [[名, 值], ...], "body"}, ...]`, 全是 POST, 按顺序发; engine_json 不对返回 `[]`
+/// 返回 `[{"url", "headers": [[名, 值], ...], "body", "timeout": 最多等几秒}, ...]`, 全是 POST, 按顺序发; engine_json 不对返回 `[]`
 ///
 /// # Safety
 /// 同 [`obtrans_detect`]
@@ -112,7 +112,7 @@ pub unsafe extern "C" fn obtrans_merge_lines(text: *const c_char) -> *mut c_char
     ret(crate::merge_lines(unsafe { arg(text) }))
 }
 
-/// 原文是一个英文单词时, 查音标的请求 `{"url", "headers", "body"}` (POST); 不是单词返回空串
+/// 原文是一个英文单词时, 查音标的请求 `{"url", "headers", "body", "timeout"}` (POST); 不是单词返回空串
 ///
 /// # Safety
 /// 同 [`obtrans_detect`]

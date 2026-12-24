@@ -6,14 +6,14 @@
 
 use std::cell::RefCell;
 
-use obtrans_core::{Engine, Kind, Lang, Translation};
+use obtrans_core::{Engine, Kind, Translation};
 use obui::card::{self, Fonts, Frame, Pal, rect};
 use obui::win::{blend, client_rect, ctl_brush, dress, invalidate, move_window, send, show};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{EM_SETPASSWORDCHAR, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -72,6 +72,8 @@ enum Act {
     Back,
     /// 换接口格式 (弹菜单)
     Kind,
+    /// API Key 框右端的眼睛: 显示 / 藏起来
+    ShowKey,
     Test,
     Delete,
     Repo,
@@ -96,6 +98,8 @@ struct State {
     recording: Option<usize>,
     rt: Option<ID2D1DCRenderTarget>,
     autostart: bool,
+    /// API Key 正显示着原文 (换页就藏回去)
+    key_shown: bool,
     testing: bool,
     /// 上次测试的结果 (成功时显示在按钮旁边)
     test: String,
@@ -174,6 +178,7 @@ pub fn open() {
                 recording: None,
                 rt: None,
                 autostart: config::autostart(),
+                key_shown: false,
                 testing: false,
                 test: String::new(),
                 checking: false,
@@ -290,8 +295,8 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4], Vec<RECT>) {
     // 内容最宽 50 个字高 (同 ObCleaner): 最大化时卡片不拉满屏, 不然标签和输入框隔着大半个屏幕
     let x0 = nav_w + th;
     let x1 = (cw - th).min(x0 + th * 50);
-    // 服务页的输入框宽度: 窗口宽就 19 个字高, 窄了跟着缩 (左边要给「接口格式」这类标签留地方)
-    let fw = (x1 - x0 - th * 8).clamp(th * 8, th * 19);
+    // 服务页的输入框宽度: 窗口宽就 23 个字高, 窄了跟着缩 (左边要给「接口格式」这类标签留地方)
+    let fw = (x1 - x0 - th * 8).clamp(th * 8, th * 23);
     let mut y = th - s.scroll;
     let end = match &s.page {
         Page::General => {
@@ -402,7 +407,17 @@ fn build(s: &State, cw: i32, ch: i32) -> (Frame<Act>, [RECT; 4], Vec<RECT>) {
                 b.left
             });
             y = row(pal, fonts, &mut f, x0, x1, y, "接口地址", "", None, |f, r, cy| field(f, url, r, cy));
-            y = row(pal, fonts, &mut f, x0, x1, y, "API Key", "", None, |f, r, cy| field(f, key, r, cy));
+            y = row(pal, fonts, &mut f, x0, x1, y, "API Key", "", None, |f, r, cy| {
+                let left = field(f, key, r, cy);
+                // 眼睛在框的右端, 输入框 (连同它自己的 ✕) 让到左边
+                let x = rect(r - fh, cy - fh / 2, r, cy + fh / 2);
+                let dot = rect(x.left + th / 4, x.top + th / 4, x.right - th / 4, x.bottom - th / 4);
+                f.rbox(dot, th as f32 * 0.2, f.state_fill(Act::ShowKey, None, pal.hover, pal.press), None);
+                f.glyph(x, if s.key_shown { 0xED1A } else { 0xE7B3 }, fonts.icon_small, pal.dim); // Hide / RedEye
+                f.hit(x, Act::ShowKey);
+                key.right = x.left;
+                left
+            });
             y = row(pal, fonts, &mut f, x0, x1, y, "模型", "", None, |f, r, cy| field(f, model, r, cy));
             // 按钮行: [测试] 结果 …… [删除]
             y += th / 3;
@@ -517,7 +532,20 @@ fn goto(hwnd: HWND, page: Page) {
         s.test.clear();
         s.scroll = 0; // 换页从顶上看起
     });
+    show_key(false);
     show_page(hwnd);
+}
+
+/// API Key 显示原文 / 变回圆点
+fn show_key(on: bool) {
+    let Some(edit) = with(|s| {
+        s.key_shown = on;
+        s.edits[E_KEY]
+    }) else {
+        return;
+    };
+    send(edit, EM_SETPASSWORDCHAR, if on { 0 } else { '●' as usize }, 0);
+    invalidate(edit); // 这条消息自己不重画
 }
 
 fn stop_recording(hwnd: HWND) {
@@ -626,6 +654,10 @@ fn act(hwnd: HWND, a: Act) {
                 app::config_changed();
             }
         }
+        Act::ShowKey => {
+            show_key(!with(|s| s.key_shown).unwrap_or(false));
+            invalidate(hwnd);
+        }
         Act::Test => {
             let Some(id) = current_service() else { return };
             commit();
@@ -635,7 +667,7 @@ fn act(hwnd: HWND, a: Act) {
                 s.test.clear();
             });
             let engine = Engine { kind: sv.kind, base_url: sv.base_url, key: sv.key, model: sv.model };
-            spawn_post(hwnd, WM_APP_TEST, move || (id, app::run(&engine, "hello", Lang::En)));
+            spawn_post(hwnd, WM_APP_TEST, move || (id, app::test(&engine)));
         }
         Act::Delete => {
             let Some(id) = current_service() else { return };

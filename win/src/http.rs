@@ -2,6 +2,7 @@
 //! `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` = 跟随系统代理设置 —— Google 翻译在国内全靠它。
 
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use obtrans_core::HttpReq;
 use obui::win::wide;
@@ -21,14 +22,26 @@ impl Drop for Handle {
     }
 }
 
-/// POST 出去, 返回 (状态码, 响应正文)。Err = 给用户看的原因 (连不上、超时)。阻塞, 放后台线程调
+/// POST 出去, 返回 (状态码, 响应正文)。Err = 给用户看的原因 (连不上、超时)。阻塞, 放后台线程调。
+///
+/// 总时间在这里掐表 (`req.timeout`): WinHTTP 的超时是一步一步分开算的, 有的服务一边想一边发空行, 永远不超时。
+/// 到点就不等了, 那个线程收完或者自己超时之后退出, 结果没人要
 pub fn post(req: &HttpReq) -> Result<(u16, String), String> {
-    send(w!("POST"), req)
+    let (start, limit) = (Instant::now(), Duration::from_secs(req.timeout));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = req.clone();
+    std::thread::spawn(move || tx.send(send(w!("POST"), &r)));
+    match rx.recv_timeout(limit) {
+        // 比一下时间: WinHTTP 的连接超时也是 10 秒, 跟「测试」的同时到, 统一报下面这句
+        Ok(result) if start.elapsed() < limit => result,
+        _ => Err(format!("超过 {} 秒没有结果, 这个模型 (引擎) 的连接速度不行, 换一个试试, 或检查网络和代理", req.timeout)),
+    }
 }
 
 /// GET (检查更新用)
 pub fn get(url: &str) -> Result<(u16, String), String> {
-    send(w!("GET"), &HttpReq { url: url.to_string(), headers: Vec::new(), body: String::new() })
+    // timeout 只有 post 看, 这里只受 WinHTTP 自己的超时管
+    send(w!("GET"), &HttpReq { url: url.to_string(), headers: Vec::new(), body: String::new(), timeout: 0 })
 }
 
 fn send(method: PCWSTR, req: &HttpReq) -> Result<(u16, String), String> {
@@ -50,7 +63,7 @@ fn send(method: PCWSTR, req: &HttpReq) -> Result<(u16, String), String> {
         static SESSION: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let session = *SESSION.get_or_init(|| {
             let s = WinHttpOpen(w!("ObTrans"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0);
-            // 解析 / 连接 10 秒, 发送 30 秒; 接收给足 2 分钟 (AI 翻长文要想一会儿)
+            // 解析 / 连接 10 秒, 发送 30 秒; 接收 2 分钟 (总时间由 post 掐, 见 HttpReq::timeout)
             let _ = WinHttpSetTimeouts(s, 10_000, 10_000, 30_000, 120_000);
             s as usize
         }) as *mut c_void;
@@ -127,9 +140,19 @@ mod tests {
 
     #[test]
     fn rejects_bad_urls_and_reports_dead_hosts() {
-        let req = |url: &str| obtrans_core::HttpReq { url: url.into(), headers: vec![], body: String::new() };
+        let req = |url: &str| obtrans_core::HttpReq { url: url.into(), headers: vec![], body: String::new(), timeout: 10 };
         assert!(super::post(&req("ftp://x/y")).unwrap_err().contains("https://"));
         // 本机没人听的端口: 连不上, 报成人话而不是崩
         assert!(super::post(&req("http://127.0.0.1:9/x")).unwrap_err().contains("错误"));
+    }
+
+    #[test]
+    fn gives_up_on_a_silent_server() {
+        // 连得上但一直不回话
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let req = obtrans_core::HttpReq { url: format!("http://{}/x", l.local_addr().unwrap()), headers: vec![], body: String::new(), timeout: 1 };
+        let start = std::time::Instant::now();
+        assert!(super::post(&req).unwrap_err().contains("超过 1 秒"));
+        assert!(start.elapsed().as_secs() < 5);
     }
 }

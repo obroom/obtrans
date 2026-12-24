@@ -239,8 +239,15 @@ pub fn config_changed() {
 
 // ───────────── 翻译 ─────────────
 
-/// 发请求、解析、接起来。阻塞, 在后台线程调 (设置窗口的「测试」也用它)
-pub fn run(engine: &Engine, text: &str, from: Lang) -> Result<Translation, String> {
+/// 设置窗口的「测试」: 翻一个 hello, 只等 10 秒。阻塞, 在后台线程调
+pub fn test(engine: &Engine) -> Result<Translation, String> {
+    let mut reqs = requests(engine, "hello", Lang::En);
+    reqs.iter_mut().for_each(|r| r.timeout = 10);
+    send_all(engine.kind, reqs)
+}
+
+/// 发请求、解析、接起来。阻塞, 在后台线程调
+fn run(engine: &Engine, text: &str, from: Lang) -> Result<Translation, String> {
     send_all(engine.kind, requests(engine, text, from))
 }
 

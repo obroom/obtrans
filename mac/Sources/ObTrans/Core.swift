@@ -65,6 +65,8 @@ enum Core {
         let url: String
         let headers: [[String]]
         let body: String
+        /// 最多等几秒, 从发出去到收完整个响应
+        let timeout: Int
     }
 
     /// 原文是一个英文单词时查英美音标 (有道词典的接口, 跟用哪个翻译引擎无关); 别的情况或查不到是 nil
@@ -75,7 +77,7 @@ enum Core {
         var r = URLRequest(url: url)
         r.httpMethod = "POST"
         r.httpBody = Data(req.body.utf8)
-        r.timeoutInterval = 10
+        r.timeoutInterval = Double(req.timeout)
         for h in req.headers where h.count == 2 { r.setValue(h[1], forHTTPHeaderField: h[0]) }
         guard let (data, response) = try? await URLSession.shared.data(for: r) else { return nil }
         let s = take(obtrans_parse_phonetic(Int32((response as? HTTPURLResponse)?.statusCode ?? 0), String(decoding: data, as: UTF8.self)))
@@ -99,6 +101,11 @@ enum Core {
         await send(engine) { obtrans_requests($0, text, from.rawValue) }
     }
 
+    /// 设置里的「测试」: 翻一个 hello, 只等 10 秒 (不查音标, 免得把它的时间也算进来)
+    static func test(_ engine: Engine) async -> Result<Translation, TransError> {
+        await send(engine, timeout: 10) { obtrans_requests($0, "hello", Lang.en.rawValue) }
+    }
+
     /// 屏幕翻译: 一行是一段, 译文也一行对一行, 不管原文是什么语言都译成中文
     static func translateLines(_ engine: Engine, _ text: String) async -> Result<Translation, TransError> {
         await send(engine) { obtrans_line_requests($0, text) }
@@ -110,8 +117,8 @@ enum Core {
         return (try? JSONDecoder().decode([Block].self, from: Data(take(obtrans_blocks(String(decoding: json, as: UTF8.self))).utf8))) ?? []
     }
 
-    /// make = 用引擎的 JSON 向 core 要请求; 挨个发, 结果接起来
-    private static func send(_ engine: Engine, _ make: (String) -> UnsafeMutablePointer<CChar>?) async -> Result<Translation, TransError> {
+    /// make = 用引擎的 JSON 向 core 要请求; 挨个发, 结果接起来。timeout = 每个请求最多等几秒, 不给就用 core 按长度算好的
+    private static func send(_ engine: Engine, timeout: Int? = nil, _ make: (String) -> UnsafeMutablePointer<CChar>?) async -> Result<Translation, TransError> {
         guard let engineJSON = try? JSONEncoder().encode(engine),
               let reqs = try? JSONDecoder().decode([Req].self, from: Data(take(make(String(decoding: engineJSON, as: UTF8.self))).utf8)),
               !reqs.isEmpty
@@ -123,11 +130,21 @@ enum Core {
             var r = URLRequest(url: url)
             r.httpMethod = "POST"
             r.httpBody = Data(req.body.utf8)
-            r.timeoutInterval = 120 // AI 翻长文要想一会儿
+            let limit = timeout ?? req.timeout
+            r.timeoutInterval = Double(limit)
             for h in req.headers where h.count == 2 { r.setValue(h[1], forHTTPHeaderField: h[0]) }
+            // timeoutInterval 只管「多久没收到新数据」, 有的服务一边想一边发空行, 永远不超时: 总时间另外掐表
+            let job = Task { [r] in try await URLSession.shared.data(for: r) }
+            let timer = Task {
+                try await Task.sleep(nanoseconds: UInt64(limit) * 1_000_000_000)
+                job.cancel()
+            }
+            defer { timer.cancel() }
             let data: Data, response: URLResponse
             do {
-                (data, response) = try await URLSession.shared.data(for: r)
+                (data, response) = try await job.value
+            } catch let e as URLError where e.code == .timedOut || e.code == .cancelled {
+                return .failure(TransError(message: "超过 \(limit) 秒没有结果, 这个模型 (引擎) 的连接速度不行, 换一个试试, 或检查网络和代理"))
             } catch {
                 return .failure(TransError(message: "网络请求失败, 请检查网络或代理 (\(error.localizedDescription))"))
             }
